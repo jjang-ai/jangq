@@ -1,4 +1,3 @@
-import os
 """Finalize Inkling-2-Mini-JANGH2 (INTERNAL, 2026-11-21) from the alloc alpha-0.5 bundle.
 
   python finalize_mini.py --src out/bundles/Inkling-2-Mini-JANGH2-alloc-g05 --out out/bundles/Inkling-2-Mini-JANGH2
@@ -10,6 +9,7 @@ import os
 4. SHA256SUMS over every file; rename into place (never rewrites an existing bundle).
 """
 from __future__ import annotations
+import os
 
 import argparse
 import hashlib

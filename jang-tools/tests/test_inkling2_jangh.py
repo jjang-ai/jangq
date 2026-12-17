@@ -1,6 +1,6 @@
-import os
 """Inkling2 JANGH (jangtq2) evaluation path: decoder parity with vMLX + a tiny JANGH bundle through load_inkling2."""
 from __future__ import annotations
+import os
 
 import json
 import shutil

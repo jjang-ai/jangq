@@ -1,4 +1,3 @@
-import os
 """Qwen3.8-Flash-Next JANGH build plan: expert bits per layer + resident-set formats + exact byte ledger (INTERNAL).
 
 Inputs
@@ -13,6 +12,7 @@ Outputs
   <out>/bit_map.json : for jang_tools.qwen4_exp.convert_driver (routed experts "skip")
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
