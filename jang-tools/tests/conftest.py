@@ -9,6 +9,8 @@ Any other import error, or a missing module that is not one of the optional
 backends below, still fails as before. Nothing changes when the extras are
 installed (e.g. the macOS CI job).
 """
+import importlib.util
+
 import pytest
 
 # Optional backends from pyproject.toml [project.optional-dependencies].
@@ -18,13 +20,24 @@ OPTIONAL_BACKENDS = frozenset({
 })
 
 
+def _absent_backend(err: BaseException):
+    """Name of the optional backend this ModuleNotFoundError is about, if that
+    backend's top-level package is genuinely not installed. A missing submodule
+    of an installed backend (an API/compat break) is NOT treated as absent."""
+    if not isinstance(err, ModuleNotFoundError) or not err.name:
+        return None
+    root = err.name.split(".", 1)[0]
+    if root not in OPTIONAL_BACKENDS:
+        return None
+    try:
+        installed = importlib.util.find_spec(root) is not None
+    except (ImportError, ValueError):
+        installed = False
+    return None if installed else root
+
+
 def _missing_backend(exc: BaseException):
-    cause = exc.__cause__
-    if isinstance(cause, ModuleNotFoundError) and cause.name:
-        root = cause.name.split(".", 1)[0]
-        if root in OPTIONAL_BACKENDS:
-            return root
-    return None
+    return _absent_backend(exc.__cause__)
 
 
 class _OptionalBackendModule(pytest.Module):
@@ -48,12 +61,14 @@ def pytest_pycollect_makemodule(module_path, parent):
 
 
 def _backend_from_exc(exc: BaseException):
+    # Follow only explicit `raise ... from err` chains. An implicit __context__
+    # means the import error was handled and something else failed afterwards;
+    # that later failure is real and must not become a skip.
     while exc is not None:
-        if isinstance(exc, ModuleNotFoundError) and exc.name:
-            root = exc.name.split(".", 1)[0]
-            if root in OPTIONAL_BACKENDS:
-                return root
-        exc = exc.__cause__ or exc.__context__
+        backend = _absent_backend(exc)
+        if backend is not None:
+            return backend
+        exc = exc.__cause__
     return None
 
 
