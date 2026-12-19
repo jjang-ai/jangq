@@ -35,8 +35,16 @@ def test_validator_accepts_empty_url():
     assert _validate("") is None
 
 
-def test_validator_accepts_public_https_url():
-    # Well-known public target — example.com resolves to a public IP.
+def test_validator_accepts_public_https_url(monkeypatch):
+    # Pin resolution to example.com's public address so the test doesn't
+    # depend on DNS (offline CI, sandboxes) yet still runs the IP checks.
+    import socket
+
+    def fake_getaddrinfo(host, *args, **kwargs):
+        assert host == "example.com"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     assert _validate("https://example.com/hook") is None
 
 

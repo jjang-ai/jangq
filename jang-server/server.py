@@ -21,6 +21,7 @@ Features:
 
 import asyncio
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -783,7 +784,13 @@ async def check_auth(request: Request):
         token = request.query_params.get("api_key", "")
     else:
         token = ""
-    if token not in API_KEYS:
+    # Constant-time comparison against every configured key, so response
+    # timing doesn't leak how much of a guessed key matched.
+    token_b = token.encode()
+    matched = False
+    for key in API_KEYS:
+        matched |= hmac.compare_digest(token_b, key.encode())
+    if not matched:
         raise HTTPException(
             401,
             "Invalid or missing API key. Use `Authorization: Bearer <key>` "
@@ -2192,13 +2199,14 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "8420"))
+    host = os.environ.get("JANG_HOST", "0.0.0.0")
     auth_mode = "API keys" if API_KEYS else "none (open)"
 
     print(f"""
   JANG Quantization API v2.0.0
   Created by Jinho Jang (eric@jangq.ai)
 
-  Server:       http://0.0.0.0:{port}
+  Server:       http://{host}:{port}
   Upload org:   {HF_ORG}
   Work dir:     {WORK_DIR}
   DB:           {DB_PATH}
@@ -2206,4 +2214,11 @@ if __name__ == "__main__":
   Auth:         {auth_mode}
   Per-user max: {MAX_JOBS_PER_USER}
 """)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    if not API_KEYS and host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"  WARNING: listening on {host} with no JANG_API_KEYS: anyone who can reach\n"
+            "           this host can queue conversions and HF uploads. Set JANG_API_KEYS,\n"
+            "           or JANG_HOST=127.0.0.1 for local-only.\n",
+            file=sys.stderr,
+        )
+    uvicorn.run(app, host=host, port=port)
