@@ -1,4 +1,5 @@
 """Full X^T X capture, grouped by layer to bound RAM. No diagonal substitutes."""
+import pathlib
 import argparse,importlib,json,os,re,time,resource,gc
 from pathlib import Path
 import mlx.core as mx
@@ -13,7 +14,7 @@ from hessian_storage import write_covariances
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--source',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--layers-per-pass',type=int,required=True);ap.add_argument('--limit',type=int,default=0);ap.add_argument('--start-layer',type=int,default=0);ap.add_argument('--max-passes',type=int,default=0);a=ap.parse_args()
  require_unheld(permit_bounded_probe=0<a.limit<=8 and a.max_passes==1 and a.layers_per_pass<=2)
- cfg=json.load(open(a.source/'config.json'));moe=cfg['model_type'].endswith('moe')
+ cfg=json.loads(pathlib.Path(a.source/'config.json').read_text());moe=cfg['model_type'].endswith('moe')
  # Host covariances are outside MLX's budget. Keep explicit system headroom.
  if not moe and a.layers_per_pass>2:raise RuntimeError('Dense capture is limited to2 layers/pass after the host-panic incident')
  mx.set_memory_limit((64 if moe else 56)*2**30);a.out.mkdir(parents=True,exist_ok=True)

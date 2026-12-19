@@ -9,6 +9,7 @@ Bundle contract = the routed JANGH one (GLM-5.3 / N0.5): `model.layers.<L>.mlp.s
 
 Usage: ling3_jangh_build.py SRC_BF16 CONTROL_BUNDLE HESS.npz OUT --gu-bits 3 --down-bits 3 [--act-order] [--no-rotate]
 """
+import pathlib
 import argparse, json, os, shutil, sys, time
 from pathlib import Path
 import mlx.core as mx
@@ -107,8 +108,8 @@ shard = "model-00001-of-00001.safetensors"
 mx.save_safetensors(str(out / shard), tensors, metadata={"format": "mlx"})
 rewrite_aligned_safetensors(out / shard)
 mis = verify_safetensors_alignment(out / shard)[1]
-json.dump({"metadata": {"total_size": sum(v.nbytes for v in tensors.values())},
-           "weight_map": {k: shard for k in tensors}}, open(out / "model.safetensors.index.json", "w"), indent=1)
+pathlib.Path(out / "model.safetensors.index.json").write_text(json.dumps({"metadata": {"total_size": sum(v.nbytes for v in tensors.values())},
+           "weight_map": {k: shard for k in tensors}}, indent=1))
 books = {}
 for b in (2, 3, 4):
     al, be = cubic_params(b)
@@ -122,7 +123,7 @@ for k, v in plan.items():
         q[k] = v                                                # routed entries also at top level (JANGH contract)
 cfg["quantization"] = q
 cfg["jangtq"] = header
-json.dump(cfg, open(out / "config.json", "w"), indent=2)
+pathlib.Path(out / "config.json").write_text(json.dumps(cfg, indent=2))
 jc = json.loads((ctl / "jang_config.json").read_text()) if (ctl / "jang_config.json").exists() else {}
 summary = jc.pop("quantization", {})
 jc.update({"format": "jangtq2", "format_version": 2, "format_name": "JANGH", "jangtq": header,
@@ -130,10 +131,10 @@ jc.update({"format": "jangtq2", "format_version": 2, "format_name": "JANGH", "ja
            "quantization_summary": {**summary, "routed_experts": {"format": "jangtq2", "gate_up_bits": a.gu_bits,
                                     "down_bits": a.down_bits, "rotation": rotation, "gptq": use_gptq, "act_order": a.act_order,
                                     "hessian": "pooled per layer over 128 experts, 403k tokens corpus_v3"}}})
-json.dump(jc, open(out / "jang_config.json", "w"), indent=2)
+pathlib.Path(out / "jang_config.json").write_text(json.dumps(jc, indent=2))
 for f in os.listdir(ctl):
     if not f.endswith(".safetensors") and f not in ("config.json", "jang_config.json", "model.safetensors.index.json", "README.md"):
         shutil.copy(ctl / f, out / f)
-json.dump(report, open(out / "jangh_build_report.json", "w"), indent=1)
+pathlib.Path(out / "jangh_build_report.json").write_text(json.dumps(report, indent=1))
 size = sum(v.nbytes for v in tensors.values())
 print(f"done {time.time()-t0:.0f}s  {size/2**30:.3f} GiB ({size/1e9:.3f} GB)  misaligned={mis}", flush=True)

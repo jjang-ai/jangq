@@ -4,11 +4,12 @@ scales). Objective = sum over units of the measured H-weighted relative error (g
 every unit's output error counted relative to its own output energy. Greedy: start at --base bits, upgrade the unit
 with the largest error reduction per extra byte until the expert budget (avg bits) is reached.
 Usage: plan_lfm.py CURVES.json CONFIG.json OUT.json --avg-bits 2.3 [--base 2] [--max 3]"""
+import pathlib
 import argparse, json
 ap = argparse.ArgumentParser(); ap.add_argument("curves"); ap.add_argument("config"); ap.add_argument("out")
 ap.add_argument("--avg-bits", type=float, required=True); ap.add_argument("--base", type=int, default=2); ap.add_argument("--max", type=int, default=3)
 a = ap.parse_args()
-C = json.load(open(a.curves)); tc = json.load(open(a.config))
+C = json.loads(pathlib.Path(a.curves).read_text()); tc = json.loads(pathlib.Path(a.config).read_text())
 NL, E, D, I = tc["num_hidden_layers"], tc["num_experts"], tc["hidden_size"], tc["moe_intermediate_size"]
 ND = tc["num_dense_layers"]; LAYERS = list(range(ND, NL))
 def err(L, unit, b):
@@ -40,5 +41,5 @@ from collections import Counter
 hist = Counter((u, plan[str(L)][u]) for L in LAYERS for u in ("gate_up", "down"))
 plan["_meta"] = {"avg_bits": avg, "expert_gib": cur / 2**30, "hist": {f"{u}:{b}": n for (u, b), n in sorted(hist.items())},
                  "objective": "sum of measured H-weighted rel err; greedy per byte"}
-json.dump(plan, open(a.out, "w"), indent=1)
+pathlib.Path(a.out).write_text(json.dumps(plan, indent=1))
 print(json.dumps(plan["_meta"]))

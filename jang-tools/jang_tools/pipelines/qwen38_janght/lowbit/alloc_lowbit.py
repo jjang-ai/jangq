@@ -15,6 +15,7 @@ K-independent overhead: per-row fp32 scales 0.352 + down column scales 0.059 + o
 Output: plan json {"expert_k": {L: {"gu": K, "dn": K}}, "bytes", "gib", "avg_bits", "cost_total", ...}."""
 from __future__ import annotations
 
+import pathlib
 import argparse
 import json
 
@@ -46,7 +47,7 @@ def main():
     ap.add_argument("--ks", default="1.5,2,2.5"); ap.add_argument("--out", required=True)
     ap.add_argument("--w-gu", type=float, default=1.0); ap.add_argument("--w-dn", type=float, default=1.0)
     a = ap.parse_args()
-    M = json.load(open(a.measure)); ks = [float(k) for k in a.ks.split(",")]
+    M = json.loads(pathlib.Path(a.measure).read_text()); ks = [float(k) for k in a.ks.split(",")]
     layers = sorted(int(L) for L in M)
     assert len(layers) == NL, f"measurement covers {len(layers)} layers, need {NL}"
     cost = {}
@@ -94,7 +95,7 @@ def main():
             "w_gu": a.w_gu, "w_dn": a.w_dn,
             "method": "greedy cost-per-byte over (layer, gu|dn) units; cost = routing-mass x output-energy weighted rel-H error "
                       "on sampled experts; layers weighted equally (no sensitivity pass)"}
-    json.dump(plan, open(a.out, "w"), indent=1)
+    pathlib.Path(a.out).write_text(json.dumps(plan, indent=1))
     print(json.dumps({k: v for k, v in plan.items() if k != "expert_k"}, indent=1))
 
 

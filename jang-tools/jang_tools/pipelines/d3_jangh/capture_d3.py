@@ -10,6 +10,7 @@ down_in's XᵀX uses every other position plus each row's last 64 (the question 
 reads), deterministic; ffn_in and all diagonal stats use every position. Files: OUT/hess_L{lo}-{hi}.safetensors,
 OUT/stats_L{lo}-{hi}.safetensors, boundaries OUT/bound_L{hi}/<row>.safetensors (deleted by the next pass).
   python capture_d3.py SRC CALIB.jsonl OUT --lo 0 --hi 16 [--media-root DIR] [--max-rows N]"""
+import pathlib
 import argparse, json, os, sys, time
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
 from pathlib import Path
@@ -25,7 +26,7 @@ a = ap.parse_args()
 assert os.environ["MLX_ENABLE_TF32"] == "0"
 OUT = Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 tag = f"L{a.lo:02d}-{a.hi:02d}"
-NL = json.load(open(os.path.join(a.src, "config.json")))["text_config"]["num_hidden_layers"]   # 64 (27B), 32 (d3-flash)
+NL = json.loads(pathlib.Path(os.path.join(a.src, "config.json")).read_text())["text_config"]["num_hidden_layers"]   # 64 (27B), 32 (d3-flash)
 # A pass is done when its Hessians + stats exist and its output boundary is either complete or already consumed by
 # the next pass (which deletes it). The first version required the boundary, so a restart redid every finished pass.
 nxt = OUT / f"hess_L{a.hi:02d}-{a.hi + 16:02d}.safetensors"

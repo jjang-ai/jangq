@@ -27,6 +27,7 @@ DSpark stages encode as L = 40 + stage (source prefix mtp.stage, E = 128).
 """
 from __future__ import annotations
 
+import pathlib
 import argparse
 import json
 import os
@@ -67,7 +68,7 @@ class NVFP4Experts:
 
     def __init__(self, root, L):
         root = Path(os.path.expanduser(root))
-        idx = json.load(open(root / "model.safetensors.index.json"))["weight_map"]
+        idx = json.loads(pathlib.Path(root / "model.safetensors.index.json").read_text())["weight_map"]
         pre = src_prefix(L) + "."
         self.w = {}
         for f in sorted({f for k, f in idx.items() if k.startswith(pre)}):

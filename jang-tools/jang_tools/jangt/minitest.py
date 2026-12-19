@@ -5,6 +5,7 @@ GEMV for <=8 rows, materialized weights for longer prompts) -> checks (oracle un
 math) -> KL / top-1 / PPL vs bf16 on held-out text and decode tok/s, against GPTQ affine-2 (g64 / g128) and affine-4.
 Usage: python -m jang_tools.jangt.minitest --model DIR --work DIR [--calib-seqs 128] [--eval-seqs 48]"""
 from __future__ import annotations
+import pathlib
 import argparse, json, math, os, time
 from pathlib import Path
 import numpy as np
@@ -354,7 +355,7 @@ def main():
         q = kl_eval(model, ref, evals); sp = decode_speed(model, tok)
         q.update({"decode_tok_s": sp, "build_s": round(build_s), "mean_rel_err_H": float(np.mean(errs)) if errs else None})
         results[var] = q; print(var, json.dumps(q), flush=True)
-        json.dump(results, open(W / "results.json", "w"), indent=1)
+        pathlib.Path(W / "results.json").write_text(json.dumps(results, indent=1))
 
 
 def _lin(w):

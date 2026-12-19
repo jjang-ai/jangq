@@ -4,6 +4,7 @@ Same protocol as jang_tools.ling3.kl_eval (corpus_v2 held-out, n prompts, 512 to
 
 Usage: ling3_jangh_kl.py SRC_BF16 BUNDLE OUT.json [--n 64] [--max-tokens 512]
 """
+import pathlib
 import argparse, json, sys
 from pathlib import Path
 import mlx.core as mx
@@ -79,4 +80,4 @@ rates = [100.0 * bin_flip[b] / bin_tot[b] for b in range(len(bin_tot)) if bin_to
 mono = all(rates[i] >= rates[i + 1] - 1e-9 for i in range(len(rates) - 1))
 res = {"bundle": a.bundle, "jangh": is_jangh, "tokens": tot_tok, "mean_kl": tot_kl / tot_tok,
        "top1_agreement": agree / tot_tok, "flip_curve": rates, "monotone": mono}
-print(json.dumps(res, indent=1)); json.dump(res, open(a.out, "w"), indent=1)
+print(json.dumps(res, indent=1)); pathlib.Path(a.out).write_text(json.dumps(res, indent=1))

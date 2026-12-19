@@ -13,6 +13,7 @@ Output layout = routed JANGH contract with one expert: `<path>.tq2_packed` (1, N
 
 Usage: jangh_build_bundle.py SRC_BF16 CONTROL_BUNDLE HESSIANS OUT_DIR --bits 4 [--no-rotate] [--no-gptq] [--damp 0.01]
 """
+import pathlib
 import argparse, json, os, shutil, sys, time
 from pathlib import Path
 import mlx.core as mx
@@ -130,8 +131,8 @@ shard = "model-00001-of-00001.safetensors"
 mx.save_safetensors(str(out / shard), tensors, metadata={"format": "mlx"})
 rewrite_aligned_safetensors(out / shard)
 mis_n = verify_safetensors_alignment(out / shard)[1]
-json.dump({"metadata": {"total_size": sum(v.nbytes for v in tensors.values())},
-           "weight_map": {k: shard for k in tensors}}, open(out / "model.safetensors.index.json", "w"), indent=1)
+pathlib.Path(out / "model.safetensors.index.json").write_text(json.dumps({"metadata": {"total_size": sum(v.nbytes for v in tensors.values())},
+           "weight_map": {k: shard for k in tensors}}, indent=1))
 
 books = {}
 for b in sorted({a.bits, down_bits} | {int(s["bits"]) for s in quant.values() if isinstance(s, dict) and s.get("mode") == "jangtq2"}):
@@ -143,7 +144,7 @@ cfg = dict(ccfg)
 cfg["quantization"] = quant
 cfg["quantization_config"] = quant
 cfg["jangtq"] = header
-json.dump(cfg, open(out / "config.json", "w"), indent=2)
+pathlib.Path(out / "config.json").write_text(json.dumps(cfg, indent=2))
 jc = dict(cjang)
 jc["format"] = "jangtq2"; jc["format_version"] = 2; jc["format_name"] = "JANGH"
 jc["jangtq"] = header
@@ -155,12 +156,12 @@ jc["quantization_summary"] = {**summary, "mlp_format": "jangtq2", "mlp_bits": a.
                       "mlp_gptq": use_gptq, "mlp_act_order": a.act_order, "awq": {**summary.get("awq", {}),
                       "note": "attention fold (input_layernorm -> q_k_v_proj + g_proj) kept from the affine build; "
                               "no ffn fold: the MLP input is Hadamard-32 rotated instead"}}
-json.dump(jc, open(out / "jang_config.json", "w"), indent=2)
+pathlib.Path(out / "jang_config.json").write_text(json.dumps(jc, indent=2))
 for f in ("chat_template.jinja", "generation_config.json", "merges.txt", "special_tokens_map.json",
           "tokenizer_config.json", "tokenizer.json", "vocab.json", "LICENSE"):
     if (ctl / f).exists():
         shutil.copy(ctl / f, out / f)
-json.dump(report, open(out / "jangh_build_report.json", "w"), indent=1)
+pathlib.Path(out / "jangh_build_report.json").write_text(json.dumps(report, indent=1))
 size = sum(v.nbytes for v in tensors.values())
 gu = [v["gate_up_rel_err_H"] for v in report["per_layer"].values()]; dn = [v["down_rel_err_H"] for v in report["per_layer"].values()]
 print(f"done {time.time()-t0:.0f}s  {size/2**30:.3f} GiB  misaligned={mis_n}  mean relerr gate/up {np.mean(gu):.3e}  down {np.mean(dn):.3e}")

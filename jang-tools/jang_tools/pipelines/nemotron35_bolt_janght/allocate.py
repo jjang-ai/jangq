@@ -12,6 +12,7 @@ Targets in GiB of the shard payload (NVIDIA's "24GB" release is 24.1e9 bytes = 2
 """
 from __future__ import annotations
 
+import pathlib
 import argparse
 import json
 import math
@@ -111,7 +112,7 @@ def main():
     ap.add_argument("--rest-bits", type=int, default=8); ap.add_argument("--vision-bits", type=int, default=0)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    cfg = json.load(open(Path(a.src) / "config.json"))["llm_config"]; bc = cfg["block_configs"]; D = cfg["moe_latent_size"]
+    cfg = json.loads(pathlib.Path(Path(a.src) / "config.json").read_text())["llm_config"]; bc = cfg["block_configs"]; D = cfg["moe_latent_size"]
     C = json.loads(Path(a.curves).read_text()); layers = sorted(int(x) for x in C)
     moe_layers = [i for i, b in enumerate(bc) if b["block_type"] == "moe"]
     assert layers == moe_layers, f"curves cover {len(layers)} of {len(moe_layers)} MoE layers"

@@ -3,6 +3,7 @@ Per family: round-robin over source documents (at most `--per-state` questions p
 tokens dropped, until the family's token budget is reached. Long rows are kept on purpose (a family's own length mix
 is preserved by drawing in shuffled order, not shortest-first). Writes OUT_calib.jsonl and OUT_genheld.jsonl.
   python calib_select.py CORPUS.jsonl OUT_PREFIX"""
+import pathlib
 import sys, json, random
 from collections import defaultdict
 
@@ -12,7 +13,7 @@ HELD = {"router": 40_000, "tools": 60_000, "trace": 45_000, "code": 50_000, "sec
         "typed": 23_000, "image": 35_000, "video": 18_000}
 MAX_LEN, PER_STATE = 16_384, 2
 corpus, out = sys.argv[1], sys.argv[2]
-tok = json.load(open(corpus.replace(".jsonl", ".tokens.json")))
+tok = json.loads(pathlib.Path(corpus.replace(".jsonl", ".tokens.json")).read_text())
 rows = [json.loads(l) for l in open(corpus)]
 R = random.Random(7)
 for split, budget in (("calib", CALIB), ("genheld", HELD)):

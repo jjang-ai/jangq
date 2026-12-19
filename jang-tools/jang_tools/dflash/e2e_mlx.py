@@ -12,6 +12,7 @@ Target adaptations (semantics-preserving, stated so they can be checked):
     (tied, quantized) embedding and use embedding.as_linear as its lm_head.
 Usage: dflash_e2e_mlx.py TARGET BF16_DRAFTER Q8_DRAFTER HELDOUT.jsonl OUT.json [N] [MAX_TOKENS]
 """
+import pathlib
 import json, random, sys, time
 import mlx.core as mx
 import mlx.nn as nn
@@ -36,7 +37,7 @@ model.model.embed_tokens = model.model.embedding
 
 def load_q8(src_bf16, q8):
     d = D.load_draft(src_bf16)                   # module skeleton + config from the reference loader
-    cfg = json.load(open(f"{q8}/config.json"))["quantization"]
+    cfg = json.loads(pathlib.Path(f"{q8}/config.json").read_text())["quantization"]
     w = mx.load(f"{q8}/model.safetensors")
     for name in ("predecessor_codebook", "successor_codebook"):
         w[f"candidate_selector.{name}.weight"] = w.pop(f"candidate_selector.{name}")
@@ -117,4 +118,4 @@ for name in drafters:
     summary[name]["by_source_tpf"] = {s: sum(r[name]["tokens_per_forward"] for r in res if r["source"] == s) /
                                       max(1, sum(1 for r in res if r["source"] == s)) for s in sorted(by)}
 print(json.dumps(summary, indent=1))
-json.dump({"summary": summary, "rows": res}, open(out, "w"), indent=1)
+pathlib.Path(out).write_text(json.dumps({"summary": summary, "rows": res}, indent=1))

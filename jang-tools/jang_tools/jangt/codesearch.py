@@ -1,6 +1,7 @@
 """JANGT code search: score code families + constants by trellis MSE on Gaussian data vs scalar Lloyd-Max and the
 rate-distortion bound. Usage: python -m jang_tools.jangt.codesearch OUT.json [--trials 64] [--K 2,3] [--tiles 16]"""
 from __future__ import annotations
+import pathlib
 import argparse, json, time
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
@@ -56,7 +57,7 @@ def main():
     summary = {"K": Ks, "lloyd_max": {k: LLOYD_MAX[k] for k in Ks}, "rd_bound": {k: RD_BOUND[k] for k in Ks},
                "seconds": round(time.time() - t0), "top": res[:15],
                "best_by_family": {f: next((r for r in res if r["family"] == f), None) for f in FAMILIES}}
-    json.dump(summary, open(a.out, "w"), indent=1)
+    pathlib.Path(a.out).write_text(json.dumps(summary, indent=1))
     for r in res[:10]:
         print(r["family"], r["ops"], r["levels"], {k: round(v, 4) for k, v in r.items() if k.startswith("mse_") or k.startswith("vs_")})
 

@@ -15,6 +15,7 @@ tau = K, m_min gate/up 0.5, down 0 (N0.5's measured best).
   --experts jangh:<plan.json>      per-layer bits {L: {"gate_up": b, "down": b}} (gate and up share bits)
   --measure-jangh 2,3 --curves X   H-weighted error curves per (layer, unit, bits) for plan_lfm.py, no bundle
 Usage: build_lfm.py SRC HESS_DIR OUT --experts ... | --measure-jangh 2,3 --curves X.json"""
+import pathlib
 import argparse, glob, json, os, re, sys, time
 import gc; gc.disable()   # CPython cyclic GC segfaulted mid-build on the MiniCPM 35B (3x); MLX arrays need no cycle GC
 os.environ.setdefault("MLX_ENABLE_TF32", "0")
@@ -164,7 +165,7 @@ def ew(L, proj):
 
 if a.measure_jangh:
     bits_list = [int(b) for b in a.measure_jangh.split(",")]
-    curves = json.load(open(a.curves)) if a.curves and Path(a.curves).exists() else {}
+    curves = json.loads(pathlib.Path(a.curves).read_text()) if a.curves and Path(a.curves).exists() else {}
     t0 = time.time()
     for L in layers:
         Hin, n = expert_H(L, "experts_in"); Hdn, _ = expert_H(L, "experts_down_in")
@@ -181,7 +182,7 @@ if a.measure_jangh:
                     num += float((nm * w).sum()); den += float((dn * w).sum())
                 res[proj] = {"num": num, "den": den, "rel": num / den}
             curves[key] = res
-            json.dump(curves, open(a.curves, "w"), indent=0)
+            pathlib.Path(a.curves).write_text(json.dumps(curves, indent=0))
             print(f"L{L} b{b} gate {res['gate']['rel']:.4f} up {res['up']['rel']:.4f} down {res['down']['rel']:.4f} {time.time()-t0:.0f}s", flush=True)
         mx.clear_cache()
     sys.exit(0)
@@ -189,7 +190,7 @@ if a.measure_jangh:
 # ---------------------------------------------------------------- build
 OUT = Path(a.out); assert a.experts_only or not OUT.exists(), f"{OUT} exists (stage dir {OUT}.stage is the resumable part)"
 kind, arg = a.experts.split(":", 1)
-plan = json.load(open(arg)) if kind == "jangh" else None
+plan = json.loads(pathlib.Path(arg).read_text()) if kind == "jangh" else None
 GROUP = {"self_attn": {"q_proj": "attn_in", "k_proj": "attn_in", "v_proj": "attn_in", "out_proj": "o_in"},
          "conv": {"in_proj": "conv_in", "out_proj": "conv_out_in"},
          "feed_forward": {"gate_proj": "mlp_in", "up_proj": "mlp_in", "down_proj": "mlp_down_in"}}
@@ -302,7 +303,7 @@ import shutil
 for f in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json", "LICENSE"):
     if (SRC / f).exists():
         shutil.copy(SRC / f, OUT / f)
-json.dump(report, open(str(OUT) + ".build_report.json", "w"), indent=0)
+pathlib.Path(str(OUT) + ".build_report.json").write_text(json.dumps(report, indent=0))
 from collections import Counter
 print("report:", Counter((r[1], r[2]) for r in report))
 print(f"bytes {total/2**30:.3f} GiB, {len(shards)} shards, {time.time()-t0:.0f}s")
