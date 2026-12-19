@@ -54,7 +54,7 @@ def emit(exs, out, tag):
         # delegation tools added to the tool set
         if rng.random() < 0.34:
             variant = "compact" if rng.random() < 0.5 else "full"
-            otools = tools + [s for s in (schema(t) for t in ("spawn_agent", "osaurus_help", "osaurus_config", "osaurus_inspect")) if s and t not in ex["tools"]]
+            otools = tools + [s for t in ("spawn_agent", "osaurus_help", "osaurus_config", "osaurus_inspect") if t not in ex["tools"] and (s := schema(t))]
             ids = render(orch[variant], otools, ex["messages"], thinking)
             out.write(json.dumps({"ids": ids, "source": f"{tag}:orchestrator-{variant}", "thinking": thinking}) + "\n"); n += 1; toks += len(ids)
     return n, toks

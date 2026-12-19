@@ -57,6 +57,7 @@ to `lm_head`.
 from __future__ import annotations
 
 import argparse
+import collections
 import gc
 import json
 import re
