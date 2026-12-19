@@ -15,7 +15,7 @@ def _bundle(tmp_path: Path, *, video: bool = True) -> Path:
     (bundle / "config.json").write_text(json.dumps({
         "model_type": "qwen3_5",
         "vision_config": {"hidden_size": 1152},
-        "quantization": {"mode": "affine", "bits": 4},
+        "quantization": {"mode": "affine", "bits": 4, "group_size": 64},
     }))
     (bundle / "jang_config.json").write_text("{}\n")
     (bundle / "generation_config.json").write_text("{}\n")
