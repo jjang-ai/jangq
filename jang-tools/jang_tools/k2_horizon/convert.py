@@ -152,7 +152,6 @@ def main(argv=None):
                             "scope": "Unchanged calibrated affine bytes; changed modules rebuilt from BF16 source"}
     pack_self_test(); scale_dtype_self_test()
     if jangh:
-        sys.path.insert(0, JANGTQ2_SRC)
         from jang_tools.jangh.format import h32, h32_both, codebook, cubic_params, pack_bitstream
         from jang_tools.jangh.encode import dequant
         from jang_tools.jangh_gptq_chunked import gptq_encode, hweighted

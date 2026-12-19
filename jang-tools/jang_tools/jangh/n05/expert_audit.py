@@ -18,6 +18,7 @@ ap = argparse.ArgumentParser(); ap.add_argument("--stage", required=True); ap.ad
 ap.add_argument("--layers", default="all"); a = ap.parse_args()
 assert os.environ.get("MLX_ENABLE_TF32") == "0"
 SRC = Path(os.environ["JANGH_SOURCE"])
+home = Path(os.environ.get("JANGH_HOME", "."))  # n05 work root holding ref/ and work/
 A = Args.from_config(json.loads((SRC / "config.json").read_text())); H = json.loads((home / "ref/headers.json").read_text())
 st = mx.load(str(home / "work/stats_final.safetensors"))
 layers = range(1, 48) if a.layers == "all" else [int(x) for x in a.layers.split(",")]
