@@ -1,4 +1,5 @@
 """Source-derived GPTQ affine/JANGH conversion; writes a fresh aligned bundle."""
+import pathlib
 import argparse,collections,gc,json,os,re,shutil,sys,time
 import faulthandler;faulthandler.enable()
 from pathlib import Path
@@ -21,7 +22,7 @@ def main():
  if a.out.exists():raise RuntimeError('Output exists; refuse overwrite')
  output=a.out;staging=output.with_name('.'+output.name+'.building')
  if staging.exists():raise RuntimeError(f'Incomplete staging exists; inspect before retry: {staging}')
- cfg=json.load(open(a.baseline/'config.json'));sidx=json.load(open(a.source/'model.safetensors.index.json'))['weight_map'];bidx=json.load(open(a.baseline/'model.safetensors.index.json'))['weight_map'];plan=json.load(open(a.plan));mods={m['path']:m for m in plan['modules']};moe=cfg['model_type'].endswith('moe');q=dict(cfg['quantization']);final={}
+ cfg=json.loads(pathlib.Path(a.baseline/'config.json').read_text());sidx=json.loads(pathlib.Path(a.source/'model.safetensors.index.json').read_text())['weight_map'];bidx=json.loads(pathlib.Path(a.baseline/'model.safetensors.index.json').read_text())['weight_map'];plan=json.loads(pathlib.Path(a.plan).read_text());mods={m['path']:m for m in plan['modules']};moe=cfg['model_type'].endswith('moe');q=dict(cfg['quantization']);final={}
  if cfg.get('awq'):raise RuntimeError('This converter requires unfurled source convention; AWQ fold not supported')
  for fn in set(bidx.values()):final.update(mx.load(str(a.baseline/fn)))
  # Sanitizing BF16 deviation norms (+1), then subtracting 1 loses source bits.
@@ -117,7 +118,7 @@ def main():
   if p.is_file() and p.suffix not in ['.safetensors'] and p.name not in ['config.json','model.safetensors.index.json'] and not p.name.startswith('.'):shutil.copy2(p,a.out/p.name)
  inherited={}
  if (a.baseline/'quantization_report.json').exists():
-  parent=json.load(open(a.baseline/'quantization_report.json'))
+  parent=json.loads(pathlib.Path(a.baseline/'quantization_report.json').read_text())
   inherited={k:v for k,v in {**parent.get('inherited_methods',{}),**parent.get('method_report',{})}.items()if k not in report}
  (a.out/'quantization_report.json').write_text(json.dumps({'profile':a.profile,'source':str(a.source),'method_report':report,'inherited_methods':inherited,'source_exact_passthrough':passthrough,'layout_transformed_passthrough':layout_changes,'baseline':str(a.baseline),'bytes':total,'status':'UNQUALIFIED'},indent=2))
  os.replace(staging,output);a.out=output

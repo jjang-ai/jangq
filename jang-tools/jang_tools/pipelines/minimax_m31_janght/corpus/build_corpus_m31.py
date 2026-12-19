@@ -17,6 +17,7 @@ n_think, n_skip (assistant turns by their first token).
 """
 from __future__ import annotations
 
+import pathlib
 import argparse
 import collections
 import glob
@@ -238,7 +239,7 @@ def src_toucan(b, n=900):
 
 
 def src_hermes(b, n=600):
-    rows = json.load(open(OLD / "datasets/hermes/func-calling.json"))
+    rows = json.loads(pathlib.Path(OLD / "datasets/hermes/func-calling.json").read_text())
     role_map = {"human": "user", "gpt": "assistant", "tool": "tool"}
     call_rx = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
     for i, r in enumerate(rows[:n]):

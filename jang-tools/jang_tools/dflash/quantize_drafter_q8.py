@@ -4,6 +4,7 @@ Only Linear weights are packed (the modules DFlash2Loader quantizes when their
 `.scales` exist). Codebooks, conv base kernels and norms stay bf16. Scales and
 biases are bf16 so the drafter stays on the bf16 kernel path.
 """
+import pathlib
 import hashlib, json, shutil, sys
 from pathlib import Path
 import mlx.core as mx
@@ -40,4 +41,4 @@ summary = {"packed": n_linear, "bf16_kept": len(w) - n_linear, "bits": BITS, "gr
            "rel_l2_err_mean": sum(vals) / len(vals), "rel_l2_err_max": vals[-1],
            "per_tensor": report, "source_sha256": hashlib.sha256(open(src / "model.safetensors", "rb").read()).hexdigest()}
 print(json.dumps({k: v for k, v in summary.items() if k != "per_tensor"}, indent=1))
-json.dump(summary, open(sys.argv[3], "w"), indent=1)
+pathlib.Path(sys.argv[3]).write_text(json.dumps(summary, indent=1))

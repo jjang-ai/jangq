@@ -10,6 +10,7 @@ Output: <out>/pooled.npz, <out>/experts_L<L>.safetensors (gate_up: [E,K,K], down
 
 Usage: capture_v5.py MODEL_DIR CORPUS.jsonl OUT_DIR [--max-tokens 4096]
 """
+import pathlib
 import argparse, json, os, sys, time
 from pathlib import Path
 import mlx.core as mx
@@ -96,5 +97,5 @@ for p in paths:
 meta = {"tokens": seen, "by_source": by_source, "experts": E, "paths": paths,
         "pooled_rows_over_K": {p: N_pool[p] / pooled[p].shape[0] for p in paths},
         "worst_expert_rows_over_K": worst, "seconds": time.time() - t0}
-json.dump(meta, open(out / "meta.json", "w"), indent=1)
+pathlib.Path(out / "meta.json").write_text(json.dumps(meta, indent=1))
 print(f"[done] {seen} tokens; worst expert rows/K = {worst[1]:.1f}x ({worst[0]} expert {worst[2]}) -> {out}", flush=True)

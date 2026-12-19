@@ -9,6 +9,7 @@ Output schema per row: id, domain, sub, source, set, mode, effort, ids, n_tok, s
 """
 from __future__ import annotations
 
+import pathlib
 import argparse
 import collections
 import json
@@ -216,7 +217,7 @@ def src_nemotron(b: Builder, n=1400):
 
 
 def src_hermes(b: Builder, n=600):
-    rows = json.load(open(C.SRC / "datasets/hermes/func-calling.json"))
+    rows = json.loads(pathlib.Path(C.SRC / "datasets/hermes/func-calling.json").read_text())
     role_map = {"system": "system", "human": "user", "gpt": "assistant", "tool": "tool"}
     call_rx = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
     for i, r in enumerate(rows[:n]):

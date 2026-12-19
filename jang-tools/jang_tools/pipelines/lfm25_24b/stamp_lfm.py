@@ -2,6 +2,7 @@
 from the bundle / the rendered template. INTERNAL, 2026-10-13. Hard-stops on any mismatch.
 Usage: stamp_lfm.py BUNDLE SRC --profile JANG_8M --source-repo LiquidAI/LFM2.5-24B-A2B --source-rev SHA [--weight-format affine|jangh]
        [--calibration-note '...'] [--measured eval.json]"""
+import pathlib
 import argparse, json, struct
 from pathlib import Path
 from transformers import AutoTokenizer
@@ -70,7 +71,7 @@ if exp[k0].get("mode") == "jangtq2":
     shp = shard_shape(k0 + ".tq2_packed"); assert shp[-1] == K * exp[k0]["bits"] // 32, (shp, exp[k0])
 else:
     shp = shard_shape(k0 + ".weight"); assert shp[-1] == K * exp[k0]["bits"] // 32, (shp, exp[k0])
-measured = json.load(open(a.measured)) if a.measured else None
+measured = json.loads(pathlib.Path(a.measured).read_text()) if a.measured else None
 jc = {
     "format": a.format, "format_version": "2.0", "weight_format": a.weight_format, "profile": a.profile,
     "source_model": {"repo": a.source_repo, "revision": a.source_rev, "architecture": scfg["architectures"][0], "model_type": "lfm2_moe",

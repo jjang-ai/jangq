@@ -63,19 +63,21 @@ def probe_template(b: Path) -> dict:
     efforts = []
     for e in EFFORT_CANDIDATES:
         try:
-            r(u, reasoning_effort=e); efforts.append(e)
-        except Exception:
-            pass
+            r(u, reasoning_effort=e)
+        except Exception:  # the template rejects this value: not a supported effort
+            continue
+        efforts.append(e)
     default_effort = [e for e in efforts if r(u, reasoning_effort=e) == base]
     if len(default_effort) != 1:
         _fail(f"default reasoning effort ambiguous: no-kwarg render equals {default_effort}")
     # an invalid value must raise, otherwise the effort list is meaningless
     try:
-        r(u, reasoning_effort="__not_an_effort__"); _fail("template accepts any reasoning_effort; efforts not enumerable")
-    except StampError:
-        raise
-    except Exception:
-        pass
+        r(u, reasoning_effort="__not_an_effort__")
+        rejects_invalid = False
+    except Exception:  # expected: the template raises on an unknown effort
+        rejects_invalid = True
+    if not rejects_invalid:
+        _fail("template accepts any reasoning_effort; efforts not enumerable")
     # preserve_thinking: does a historical assistant turn keep its reasoning?
     hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1", "reasoning_content": "SECRET_REASONING"},
             {"role": "user", "content": "q2"}]
@@ -299,8 +301,8 @@ def stamp(a) -> dict:
         for f in sorted(Path(a.eval_dir).glob(f"*{a.profile}*.json")):
             try:
                 ev[f.stem] = json.loads(f.read_text())
-            except Exception:
-                pass
+            except (OSError, ValueError) as exc:  # ValueError covers JSON/Unicode decode errors
+                print(f"warning: skipping unreadable eval file {f}: {exc}", file=sys.stderr)
         jang["evaluation"] = ev
     jang["capabilities"] = {
         "has_vision": has_vision, "has_video": has_video, "has_audio": False,

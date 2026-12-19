@@ -9,6 +9,7 @@ Slices (all rendered through the model's own chat_template.jinja, so the capture
   general      corpus_v3 text rendered as a user turn (general / code / zh / science), reasoning on and off
 Usage: build_corpus_v5.py MODEL_DIR TRAIN_JSONL HELDOUT_JSONL OUT_TRAIN OUT_HELDOUT [--general-tokens 300000]
 """
+import pathlib
 import argparse, json, random, sys
 from pathlib import Path
 from transformers import AutoTokenizer
@@ -21,9 +22,9 @@ ap.add_argument("--orchestrator", default="/path/to/osaurus_orchestrator_prompt_
 ap.add_argument("--catalog", default="/path/to/osaurus_tools_fresh.json")
 a = ap.parse_args()
 tok = AutoTokenizer.from_pretrained(a.model_dir, trust_remote_code=True)
-catalog = json.load(open(a.catalog))["tools"]
+catalog = json.loads(pathlib.Path(a.catalog).read_text())["tools"]
 catalog = catalog if isinstance(catalog, dict) else {t["name"]: t for t in catalog}
-orch = json.load(open(a.orchestrator))
+orch = json.loads(pathlib.Path(a.orchestrator).read_text())
 rng = random.Random(5)
 
 def schema(name):

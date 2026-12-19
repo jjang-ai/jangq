@@ -35,6 +35,7 @@ Row schema: id, key, domain, sub, source, set (calib | ref), kind (chat | raw), 
 """
 from __future__ import annotations
 
+import pathlib
 import argparse
 import collections
 import glob
@@ -279,7 +280,7 @@ def src_hermes(b, NEW, OLD, n=1500):
     p = OLD / "datasets/hermes/func-calling.json"
     if not p.exists():
         return
-    rows = json.load(open(p))
+    rows = json.loads(pathlib.Path(p).read_text())
     role_map = {"human": "user", "gpt": "assistant", "tool": "tool"}
     call_rx = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
     for i, r in enumerate(rows[:n]):
