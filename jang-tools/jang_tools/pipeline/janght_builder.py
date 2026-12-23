@@ -273,6 +273,13 @@ def _dequant_native_fp_tensor(
     return raw_t
 
 
+def _per_row_mxfp8_scales(scale_t: torch.Tensor, n_rows: int) -> torch.Tensor:
+    """Losslessly expand 32x32-block E8M0 scales ``[N/32, K/32]`` to the per-row ``[N, K/32]`` the CUDA loader reads."""
+    if scale_t.ndim == 2 and scale_t.shape[0] != n_rows and scale_t.shape[0] * 32 == n_rows:
+        return scale_t.view(torch.uint8).repeat_interleave(32, dim=0).view(scale_t.dtype)
+    return scale_t
+
+
 def _affine_bytes(n_elems: int, bits: int, group_size: int) -> int:
     return int(round(n_elems * (bits / 8.0 + 4.0 / group_size)))
 
@@ -1153,10 +1160,11 @@ def _build_dspark_jangt_sidecar(
         out_tensors[k] = raw_t.detach().cpu().contiguous()
         sk = info.get("scale_key")
         if sk:
-            out_sk = sk
-            if mxfp8_scale_suffix and info.get("native_format") == "mxfp8" and k.endswith(".weight"):
+            out_sk, scale_t = sk, load_raw_fn(sk)
+            if mxfp8_scale_suffix and info.get("native_format") in ("mxfp8", "fp8_block") and k.endswith(".weight"):
                 out_sk = k[: -len(".weight")] + mxfp8_scale_suffix
-            out_tensors[out_sk] = load_raw_fn(sk).detach().cpu().contiguous()
+                scale_t = _per_row_mxfp8_scales(scale_t, int(info["shape"][0]))
+            out_tensors[out_sk] = scale_t.detach().cpu().contiguous()
             if info.get("native_format") in ("mxfp8", "fp8_block"):
                 base = k[: -len(".weight")] if k.endswith(".weight") else k
                 quant_entries[base] = {"mode": "mxfp8"}
@@ -1563,9 +1571,11 @@ def convert_model_janght(
             writer.add(out_key, _load_raw(src_key))
             sk = native_meta["scale_key"]
             out_sk = base + sk[len(src_key[: -len(".weight")]) :] if src_key.endswith(".weight") and sk.startswith(src_key[: -len(".weight")]) else sk
-            if family.mxfp8_scale_suffix and native_meta.get("native_format") == "mxfp8":
+            scale_t = _load_raw(sk)
+            if family.mxfp8_scale_suffix:
                 out_sk = base + family.mxfp8_scale_suffix
-            writer.add(out_sk, _load_raw(sk))
+                scale_t = _per_row_mxfp8_scales(scale_t, int(native_meta["shape"][0]))
+            writer.add(out_sk, scale_t)
             quant_block[base] = {"mode": "mxfp8"}
             method_counts["MXFP8_EXACT"] += 1
         elif mode == "mxfp4_i8" and native_meta and native_meta.get("native_format") == "mxfp4" and native_meta.get("scale_key"):

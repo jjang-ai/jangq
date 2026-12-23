@@ -12,8 +12,9 @@ from jang_tools.pipeline.janght_builder import convert_model_janght, plan_model_
 
 
 def _fp8(t, base, rows, cols):
+    # Native 1214 dense FP8 has one E8M0 scale per 32x32 block, i.e. [rows/32, cols/32].
     t[base + ".weight"] = torch.randn(rows, cols).to(torch.float8_e4m3fn)
-    t[base + ".scale"] = torch.full((rows, cols // 32), 120, dtype=torch.uint8).view(torch.float8_e8m0fnu)
+    t[base + ".scale"] = torch.randint(110, 125, (rows // 32, cols // 32), dtype=torch.uint8).view(torch.float8_e8m0fnu)
 
 
 def _read(path):
@@ -37,7 +38,7 @@ def test_dsv41_bundle_matches_cuda_loader(tmp_path: Path):
     t.update({k + ".weight": (torch.randn(8, D) * 0.02).to(torch.bfloat16) for k in affine})
     t.update({f"layers.2.hc_{p}_fn": torch.randn(24, D) for p in ("attn", "ffn")})
     for k in [*fp8, "mtp.0.main_proj"]:
-        _fp8(t, k, 8, D)
+        _fp8(t, k, 64, D)
     save_file(t, str(src / "model.safetensors"))
     (src / "config.json").write_text(json.dumps({"model_type": "deepseek_v41", "text_config": {
         "model_type": "deepseek_v41", "hidden_size": D, "num_hidden_layers": 40, "n_routed_experts": 384,
@@ -53,8 +54,9 @@ def test_dsv41_bundle_matches_cuda_loader(tmp_path: Path):
         assert got[k].dtype == t[k].dtype and torch.equal(got[k], t[k]), k
     for k in fp8:
         assert got[k + ".weight"].dtype == torch.float8_e4m3fn, k
-        assert torch.equal(got[k + ".scales"].view(torch.uint8), t[k + ".scale"].view(torch.uint8)), k
+        per_row = t[k + ".scale"].view(torch.uint8).repeat_interleave(32, dim=0)
+        assert torch.equal(got[k + ".scales"].view(torch.uint8), per_row), k
     for k in affine:
         assert got[k + ".scales"].dtype == got[k + ".biases"].dtype == torch.bfloat16, k
         assert got[k + ".weight"].shape[1] * 32 // D in (6, 8), k
-    assert "mtp.0.main_proj.scales" in _read(out / "dspark" / "dspark.safetensors")
+    assert _read(out / "dspark" / "dspark.safetensors")["mtp.0.main_proj.scales"].shape == (64, D // 32)
