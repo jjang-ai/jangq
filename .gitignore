@@ -1,0 +1,61 @@
+# Model weights & packages
+/models/
+*.whl
+*.tar.gz
+*.safetensors
+!JANGStudio/Tests/**/Fixtures/**/*.safetensors
+!jang-runtime/Tests/**/fixtures/**/*.safetensors
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.pypirc
+*.profraw
+
+# Swift / Xcode / macOS
+.DS_Store
+jang-runtime/.build/
+jang-runtime/.swiftpm/
+JANGStudio/build/
+JANGStudio/.build/
+JANGStudio/DerivedData/
+JANGStudio/JANGStudio.xcodeproj/xcuserdata/
+
+# Environment & local logs
+.env
+.env.*
+*.log
+
+# Local working directories
+/research/
+/docs/internal/
+/docs/plans/
+/docs/runtime/
+/docs/superpowers/
+/notes/
+/reports/
+/screenshots/
+/screen-recordings/
+/proof-artifacts/
+/vectors/
+/plans/
+/logs/
+/calib/
+.worktrees/
+.claude/
+.agents/
+.codex/
+.playwright-mcp/
+.superpowers/
+AGENTS.md
+CLAUDE.md
+**/HANDOFF.md
+**/PLAN.md
+**/TODO.md
+**/AUDIT_CHECKLIST.md
+**/INVESTIGATION_LOG.md
