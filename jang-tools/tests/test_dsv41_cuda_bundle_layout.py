@@ -1,0 +1,60 @@
+"""A DeepSeek-V4.1 bundle must use the tensor names and dtypes janght-cuda's loader binds."""
+import json
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+from safetensors import safe_open
+from safetensors.torch import save_file
+
+from jang_tools.pipeline.janght_builder import convert_model_janght, plan_model_janght
+
+
+def _fp8(t, base, rows, cols):
+    t[base + ".weight"] = torch.randn(rows, cols).to(torch.float8_e4m3fn)
+    t[base + ".scale"] = torch.full((rows, cols // 32), 120, dtype=torch.uint8).view(torch.float8_e8m0fnu)
+
+
+def _read(path):
+    with safe_open(str(path), framework="pt") as f:
+        return {k: f.get_tensor(k) for k in f.keys()}
+
+
+def test_dsv41_bundle_matches_cuda_loader(tmp_path: Path):
+    torch.manual_seed(0)
+    D, src, out = 128, tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    bf16 = [
+        "layers.2.ffn.gate.weight", "layers.2.attn.compressor.wkv.weight", "layers.2.attn.compressor.wgate.weight",
+        "layers.2.attn.indexer.wk.weight", "layers.2.attn.indexer.weights_proj.weight",
+        "layers.1.engram.q_weight", "layers.1.engram.k_weight",
+    ]
+    affine = ["embed", "head", "aligner.w1", "vision.blocks.0.mlp.w1"]
+    fp8 = ["layers.2.attn.wq_a", "layers.2.attn.wo_b", "layers.2.attn.indexer.wq_b",
+           "layers.2.ffn.shared_experts.w1", "layers.1.engram.wkv"]
+    t = {k: (torch.randn(8, D) * 0.02).to(torch.bfloat16) for k in bf16}
+    t.update({k + ".weight": (torch.randn(8, D) * 0.02).to(torch.bfloat16) for k in affine})
+    t.update({f"layers.2.hc_{p}_fn": torch.randn(24, D) for p in ("attn", "ffn")})
+    for k in [*fp8, "mtp.0.main_proj"]:
+        _fp8(t, k, 8, D)
+    save_file(t, str(src / "model.safetensors"))
+    (src / "config.json").write_text(json.dumps({"model_type": "deepseek_v41", "text_config": {
+        "model_type": "deepseek_v41", "hidden_size": D, "num_hidden_layers": 40, "n_routed_experts": 384,
+        "dspark_n_routed_experts": 128, "engram_layer_ids": [1, 14],
+        "quantization_config": {"quant_method": "fp8"}}}))
+
+    convert_model_janght(src, out, plan_model_janght(src, target_bpw=8.0), device="cpu")
+    got = {}
+    for shard in out.glob("model-*.safetensors"):
+        got.update(_read(shard))
+
+    for k in [*bf16, "layers.2.hc_attn_fn", "layers.2.hc_ffn_fn"]:
+        assert got[k].dtype == t[k].dtype and torch.equal(got[k], t[k]), k
+    for k in fp8:
+        assert got[k + ".weight"].dtype == torch.float8_e4m3fn, k
+        assert torch.equal(got[k + ".scales"].view(torch.uint8), t[k + ".scale"].view(torch.uint8)), k
+    for k in affine:
+        assert got[k + ".scales"].dtype == got[k + ".biases"].dtype == torch.bfloat16, k
+        assert got[k + ".weight"].shape[1] * 32 // D in (6, 8), k
+    assert "mtp.0.main_proj.scales" in _read(out / "dspark" / "dspark.safetensors")
