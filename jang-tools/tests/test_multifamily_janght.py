@@ -383,9 +383,9 @@ class TestMultiFamilyJANGHT(unittest.TestCase):
             self.assertIn("jangtq", cfg_out)
             self.assertEqual(cfg_out["jangt"]["version"], 1)
             q_re = emit_qwen4_quant_config(str(out), str(src))
-            self.assertEqual(q_re["language_model.layers.0.mlp.switch_mlp.gate_proj"], {"mode": "jangt", "kbits": 2})
+            self.assertEqual(q_re["model.layers.0.mlp.switch_mlp.gate_proj"], {"mode": "jangt", "kbits": 2})
             self.assertEqual(
-                q_re["language_model.layers.0.mlp.switch_mlp.down_proj"],
+                q_re["model.layers.0.mlp.switch_mlp.down_proj"],
                 {"mode": "jangtq2", "bits": 3, "rotation": "hadamard32"},
             )
 
@@ -394,7 +394,7 @@ class TestMultiFamilyJANGHT(unittest.TestCase):
                 src_gu = sf.get_tensor("model.language_model.layers.0.mlp.experts.gate_up_proj").float()
                 src_dn = sf.get_tensor("model.language_model.layers.0.mlp.experts.down_proj").float()
 
-            base_g = "language_model.layers.0.mlp.switch_mlp.gate_proj"
+            base_g = "model.layers.0.mlp.switch_mlp.gate_proj"
             enc_g0 = {
                 "packed": _read_out(base_g + ".jt_packed")[0],
                 "scale": torch.from_numpy(_read_out(base_g + ".jt_scale")[0]),
@@ -409,7 +409,7 @@ class TestMultiFamilyJANGHT(unittest.TestCase):
             rel_g0 = float((w_hat_g0 - src_gu[0, :128, :]).pow(2).sum() / src_gu[0, :128, :].pow(2).sum())
             self.assertLess(rel_g0, 0.12, f"JANGT 2-bit rel MSE too high: {rel_g0}")
 
-            base_d = "language_model.layers.0.mlp.switch_mlp.down_proj"
+            base_d = "model.layers.0.mlp.switch_mlp.down_proj"
             pk_d = _read_out(base_d + ".tq2_packed")[0]
             sc_d = _read_out(base_d + ".tq2_scales")[0].astype(np.float32)
             q_d = unpack_bitstream_np(pk_d, 3, 128)

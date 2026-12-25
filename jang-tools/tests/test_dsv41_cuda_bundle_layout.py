@@ -60,3 +60,15 @@ def test_dsv41_bundle_matches_cuda_loader(tmp_path: Path):
         assert got[k + ".scales"].dtype == got[k + ".biases"].dtype == torch.bfloat16, k
         assert got[k + ".weight"].shape[1] * 32 // D in (6, 8), k
     assert _read(out / "dspark" / "dspark.safetensors")["mtp.0.main_proj.scales"].shape == (64, D // 32)
+
+
+@pytest.mark.parametrize("use_mse_clip", [True, False])
+def test_stacked_experts_keep_bfloat16_scales(use_mse_clip):
+    from jang_tools.pipeline.janght_builder import encode_tensor_affine_torch
+
+    w = torch.randn(3, 64, 128, generator=torch.Generator().manual_seed(0)) * 0.02
+    _, scales, biases, _ = encode_tensor_affine_torch(
+        w, bits=4, use_mse_clip=use_mse_clip, scale_dtype=torch.bfloat16
+    )
+    for a in map(torch.from_numpy, (scales, biases)):
+        assert a.dtype == torch.float32 and torch.equal(a, a.to(torch.bfloat16).float())
