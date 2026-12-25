@@ -1086,6 +1086,16 @@ def encode_tensor_jangh_torch(
     return tq2_packed, tq2_scales, {"methods": dict(methods), "bits": bits, "rotation": "hadamard32"}
 
 
+def _gate_up_group(base: str) -> Optional[str]:
+    """Key shared by the gate and up projection of one MLP, or None for any other module.
+
+    Runtimes rotate the MLP input once, with the gate's ``jt_su``, for both projections, so the two
+    must be encoded with the same signs.
+    """
+    prefix, _, leaf = base.rpartition(".")
+    return prefix if leaf in ("gate_proj", "up_proj", "w1", "w3") else None
+
+
 @torch.no_grad()
 def encode_tensor_jangt_torch(
     w_t: torch.Tensor,
@@ -1095,9 +1105,13 @@ def encode_tensor_jangt_torch(
     max_outliers: int = 0,
     use_col_scale: bool = False,
     seed: int = 0,
+    signs: Optional[np.ndarray] = None,
     device: torch.device = torch.device("cpu"),
 ) -> dict[str, Any]:
-    """Encode 2D ``(N, K)`` or 3D ``(E, N, K)`` into exact JANGT ``jt_*`` tensors with shared ``jt_su``."""
+    """Encode 2D ``(N, K)`` or 3D ``(E, N, K)`` into exact JANGT ``jt_*`` tensors with shared ``jt_su``.
+
+    ``signs`` is the ``jt_su`` to use; by default the minimum-crest signs for this tensor are picked.
+    """
     kf = normalize_rate(kbits)
     w3 = w_t.float() if w_t.ndim == 3 else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
@@ -1105,14 +1119,17 @@ def encode_tensor_jangt_torch(
     # Share ONE minimum-crest H128 sign vector across all E experts so decode rotates x once per token
     from ..jangt.cuda_encode import _pick_min_crest_signs
 
-    samp_experts = [w3[e, : min(64, N)] for e in range(0, E, max(1, E // 8))]
-    W_sign_samp = torch.cat(samp_experts, dim=0).to(device=device)
-    diag_h_samp = None
-    if hessian_list:
-        h_valid = [h for h in hessian_list if h is not None]
-        if h_valid:
-            diag_h_samp = torch.stack([torch.diagonal(h.float()) for h in h_valid[:8]], dim=0).mean(dim=0).to(device=device)
-    su_shared = _pick_min_crest_signs(W_sign_samp, hadamard_block=128, seed=seed, trials=12, diag_H=diag_h_samp)
+    if signs is not None:
+        su_shared = torch.from_numpy(signs).to(device=device, dtype=torch.float32)
+    else:
+        samp_experts = [w3[e, : min(64, N)] for e in range(0, E, max(1, E // 8))]
+        W_sign_samp = torch.cat(samp_experts, dim=0).to(device=device)
+        diag_h_samp = None
+        if hessian_list:
+            h_valid = [h for h in hessian_list if h is not None]
+            if h_valid:
+                diag_h_samp = torch.stack([torch.diagonal(h.float()) for h in h_valid[:8]], dim=0).mean(dim=0).to(device=device)
+        su_shared = _pick_min_crest_signs(W_sign_samp, hadamard_block=128, seed=seed, trials=12, diag_H=diag_h_samp)
     eye_h = torch.eye(K, device=device, dtype=torch.float32)
 
     packed_l, scale_l, ocol_l, wout_l, cs_l = [], [], [], [], []
@@ -1386,6 +1403,7 @@ def _build_dspark_jangt_sidecar(
 
     # Encode routed DSpark experts strictly with JANGT (with LS jt_cs on down_proj)
     kf = normalize_rate(dspark_kbits)
+    gate_up_signs: dict[str, np.ndarray] = {}
     for (prefix, proj), items in sorted(grouped_experts.items()):
         items.sort(key=lambda x: x[0])
         mats = []
@@ -1400,9 +1418,12 @@ def _build_dspark_jangt_sidecar(
         base = f"{prefix}.{proj}"
         if K % 128 == 0:
             use_cs = proj == "down_proj"
+            group = _gate_up_group(base)
             enc = encode_tensor_jangt_torch(
-                stacked, kbits=kf, max_outliers=0, use_col_scale=use_cs, seed=0, device=dev
+                stacked, kbits=kf, max_outliers=0, use_col_scale=use_cs, seed=0, signs=gate_up_signs.get(group), device=dev
             )
+            if group:
+                gate_up_signs[group] = enc["jt_su"]
             out_tensors[base + ".jt_packed"] = torch.from_numpy(enc["jt_packed"])
             out_tensors[base + ".jt_scale"] = torch.from_numpy(enc["jt_scale"])
             out_tensors[base + ".jt_su"] = torch.from_numpy(enc["jt_su"])
@@ -1807,6 +1828,7 @@ def convert_model_janght(
     writer = AlignedShardWriter(odir, shard_bytes=int(shard_gib * GIB), page_align=page_align)
     quant_block: dict[str, dict[str, Any]] = {}
     jangt_rates_used: set[float] = set()
+    gate_up_signs: dict[str, np.ndarray] = {}
     jangt_outliers: dict[str, int] = {}
     jangh_widths_used: set[int] = set()
     method_counts: Counter[str] = Counter()
@@ -1879,6 +1901,7 @@ def convert_model_janght(
             E_t = wt.shape[0] if wt.ndim == 3 else 1
             st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
             h_l = [s.H_q for s in st_l] if st_l else None
+            group = _gate_up_group(base)
             enc = encode_tensor_jangt_torch(
                 wt,
                 kbits=kbits,
@@ -1886,8 +1909,11 @@ def convert_model_janght(
                 max_outliers=n_out,
                 use_col_scale=use_cs,
                 seed=int(layer_idx or 0),
+                signs=gate_up_signs.get(group),
                 device=dev,
             )
+            if group:
+                gate_up_signs[group] = enc["jt_su"]
             writer.add(base + ".jt_packed", enc["jt_packed"])
             writer.add(base + ".jt_scale", enc["jt_scale"])
             writer.add(base + ".jt_su", enc["jt_su"])
