@@ -25,7 +25,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import torch
@@ -948,6 +948,22 @@ class AlignedShardWriter:
         return weight_map, total_disk
 
 
+def _stack_as_f32(keys: Sequence[str], load: Callable[[str], torch.Tensor]) -> torch.Tensor:
+    """``torch.stack([load(k).float() for k in keys])`` without a second full copy in memory."""
+    out: Optional[torch.Tensor] = None
+    for i, key in enumerate(keys):
+        t = load(key)
+        if out is None:
+            out = torch.empty((len(keys), *t.shape), dtype=torch.float32)
+        elif t.shape != out.shape[1:]:
+            raise ValueError(f"{key}: shape {tuple(t.shape)} differs from the other experts' {tuple(out.shape[1:])}")
+        out[i].copy_(t)
+        del t
+    if out is None:
+        raise ValueError("no tensors to stack")
+    return out
+
+
 def _sanitize_key_and_tensor(
     src_key: str,
     tensor: torch.Tensor,
@@ -1685,7 +1701,7 @@ def convert_model_janght(
             rep_key = items[0][1]
             spec = tensor_specs.get(rep_key, {"mode": "keep"})
             role, layer_idx = classify_tensor_role(rep_key, family)
-            stacked = torch.stack([_load_logical(ek).float() for _, ek in items], dim=0)
+            stacked = _stack_as_f32([ek for _, ek in items], _load_logical)
             out_key = f"{prefix}.{proj}.weight"
             _emit_encoded(
                 out_key=out_key,
