@@ -1175,6 +1175,14 @@ def _build_dspark_jangt_sidecar(
     return dspark_cfg
 
 
+def _reads_mlp_input(role: str, key: str) -> bool:
+    """True for projections fed by the MLP input, the only activation the per-layer Hessian files describe."""
+    if role in ("routed_gu", "dense_gu"):
+        return True
+    leaf = key.removesuffix(".weight").rsplit(".", 1)[-1]
+    return role == "shared_expert" and leaf in ("gate_proj", "up_proj", "gate_up_proj", "w1", "w3")
+
+
 def _load_stats_for_tensor(
     hessian_dir: Optional[Path],
     out_key: str,
@@ -1183,13 +1191,17 @@ def _load_stats_for_tensor(
     E: int,
     K: int,
     sq_scale: Optional[np.ndarray] = None,
+    *,
+    role: str,
 ) -> Optional[list[Optional[MismatchStats]]]:
     """Load optional per-module / per-layer Hessian or dual-activation mismatch stats from disk.
 
     Recognizes:
       1. ``<hessian_dir>/<mod>.safetensors`` with ``H_q`` (and optional ``C``, ``D``, ``num_tokens``)
          or ``H``.
-      2. ``<hessian_dir>/H_FP8_L<layer>.npy`` or ``<hessian_dir>/H_L<layer>.npy`` (shape ``(K, K)``).
+      2. ``<hessian_dir>/H_FP8_L<layer>.npy`` or ``<hessian_dir>/H_L<layer>.npy`` (shape ``(K, K)``),
+         covariance of the MLP input, so used for gate/up projections only. Attention reads a different
+         activation of the same width and ``down_proj`` reads the MLP's inner activation.
     Automatically transforms stats via ``transform_mismatch_stats`` if ``sq_scale`` was folded.
     """
     if hessian_dir is None or not hessian_dir.is_dir():
@@ -1230,7 +1242,7 @@ def _load_stats_for_tensor(
         if res is not None:
             return res
 
-    if layer_idx is not None:
+    if layer_idx is not None and _reads_mlp_input(role, src_key):
         for pat in (f"H_FP8_L{layer_idx}.npy", f"H_L{layer_idx}.npy", f"H_L{layer_idx:02d}.npy"):
             p = hessian_dir / pat
             if p.exists():
@@ -1286,8 +1298,8 @@ def _check_calibration_dir(
     used = 0
     layers: set[int] = set()
     for out_key, (src_key, E, K) in targets.items():
-        _, layer_idx = classify_tensor_role(src_key, family)
-        if layer_idx is not None:
+        role, layer_idx = classify_tensor_role(src_key, family)
+        if layer_idx is not None and _reads_mlp_input(role, src_key):
             layers.add(layer_idx)
         files = _module_stats_files(hessian_dir, out_key, src_key)
         for p in files:
@@ -1593,10 +1605,10 @@ def convert_model_janght(
     uncalibrated_modules: list[str] = []
 
     def _stats_for(
-        out_key: str, src_key: str, layer_idx: Optional[int], wt: torch.Tensor, eff_sq: Optional[np.ndarray]
+        out_key: str, src_key: str, role: str, layer_idx: Optional[int], wt: torch.Tensor, eff_sq: Optional[np.ndarray]
     ) -> Optional[list[Optional[MismatchStats]]]:
         E_t = wt.shape[0] if wt.ndim == 3 else 1
-        st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
+        st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq, role=role)
         (calibrated_modules if st_l else uncalibrated_modules).append(out_key.removesuffix(".weight"))
         return st_l
 
@@ -1649,7 +1661,7 @@ def convert_model_janght(
             kbits = normalize_rate(spec["kbits"])
             n_out = int(spec.get("max_outliers", 0))
             use_cs = bool(spec.get("use_col_scale", False))
-            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
             h_l = [s.H_q for s in st_l] if st_l else None
             enc = encode_tensor_jangt_torch(
                 wt,
@@ -1681,7 +1693,7 @@ def convert_model_janght(
                 formats_int8_direct.add("jangt")
         elif mode == "jangtq2":
             bits = int(spec["bits"])
-            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
             pk, sc, rep = encode_tensor_jangh_torch(
                 wt, bits=bits, stats_list=st_l, unit_gain=unit_gain, device=dev
             )
@@ -1701,7 +1713,7 @@ def convert_model_janght(
             gs = int(spec.get("group_size", 64))
             if wt.shape[-1] % gs != 0:
                 gs = 32
-            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
             pk, sc, bi, rep = encode_tensor_affine_torch(
                 wt,
                 bits=bits,
