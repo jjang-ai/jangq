@@ -1188,14 +1188,12 @@ def _load_stats_for_tensor(
 
     Recognizes:
       1. ``<hessian_dir>/<mod>.safetensors`` with ``H_q`` (and optional ``C``, ``D``, ``num_tokens``)
-         or ``H`` / ``triu`` packed upper triangle.
+         or ``H``.
       2. ``<hessian_dir>/H_FP8_L<layer>.npy`` or ``<hessian_dir>/H_L<layer>.npy`` (shape ``(K, K)``).
     Automatically transforms stats via ``transform_mismatch_stats`` if ``sq_scale`` was folded.
     """
     if hessian_dir is None or not hessian_dir.is_dir():
         return None
-    mod = out_key[: -len(".weight")] if out_key.endswith(".weight") else out_key
-    src_mod = src_key[: -len(".weight")] if src_key.endswith(".weight") else src_key
 
     def _build_from_sf(sf_path: Path) -> Optional[list[Optional[MismatchStats]]]:
         with safe_open(str(sf_path), framework="pt", device="cpu") as f:
@@ -1227,12 +1225,10 @@ def _load_stats_for_tensor(
             return out_l
         return None
 
-    for cand in (f"{mod}.safetensors", f"{src_mod}.safetensors", f"{mod.replace('.', '_')}.safetensors"):
-        p = hessian_dir / cand
-        if p.exists():
-            res = _build_from_sf(p)
-            if res is not None:
-                return res
+    for p in _module_stats_files(hessian_dir, out_key, src_key):
+        res = _build_from_sf(p)
+        if res is not None:
+            return res
 
     if layer_idx is not None:
         for pat in (f"H_FP8_L{layer_idx}.npy", f"H_L{layer_idx}.npy", f"H_L{layer_idx:02d}.npy"):
@@ -1246,6 +1242,71 @@ def _load_stats_for_tensor(
                         st = transform_mismatch_stats(st, sq_scale)
                     return [st for _ in range(E)]
     return None
+
+
+def _module_stats_files(hessian_dir: Path, out_key: str, src_key: str) -> list[Path]:
+    """Per-module stats files that exist for one projection, in lookup order."""
+    mod = out_key[: -len(".weight")] if out_key.endswith(".weight") else out_key
+    src_mod = src_key[: -len(".weight")] if src_key.endswith(".weight") else src_key
+    names = dict.fromkeys((f"{mod}.safetensors", f"{src_mod}.safetensors", f"{mod.replace('.', '_')}.safetensors"))
+    return [hessian_dir / n for n in names if (hessian_dir / n).exists()]
+
+
+def _check_calibration_dir(
+    hessian_dir: Path,
+    meta: Mapping[str, dict[str, Any]],
+    tensor_specs: Mapping[str, dict[str, Any]],
+    family: FamilySpec,
+) -> None:
+    """Fail before any encoding when the given calibration cannot be used.
+
+    Without this a wrong path, wrong file names or wrong shapes silently produce an uncalibrated bundle.
+    Reads file names and safetensors headers only.
+    """
+    if not hessian_dir.is_dir():
+        raise FileNotFoundError(f"Calibration directory not found: {hessian_dir}")
+
+    # (output key, source key, experts, input width) for every projection that can use calibration
+    targets: dict[str, tuple[str, int, int]] = {}
+    for k, spec in tensor_specs.items():
+        if k not in meta or spec.get("mode") not in ("affine", "jangt", "jangtq2") or spec.get("isolated_ple"):
+            continue
+        shape = meta[k]["logical_shape"]
+        m = _EXPERT_UNSTACKED_RE.match(k)
+        if m and spec["mode"] in ("jangt", "jangtq2"):
+            out_key = f"{m.group(1)}.{_PROJ_CANONICAL[m.group(3)]}.weight"
+            first, n, width = targets.get(out_key, (k, 0, int(shape[-1])))
+            if int(m.group(2)) < int(_EXPERT_UNSTACKED_RE.match(first).group(2)):
+                first = k
+            targets[out_key] = (first, n + 1, width)
+            continue
+        for out_key, t in _sanitize_key_and_tensor(k, torch.empty(tuple(shape), device="meta"), family):
+            targets[out_key] = (k, int(t.shape[0]) if t.ndim == 3 else 1, int(t.shape[-1]))
+
+    used = 0
+    layers: set[int] = set()
+    for out_key, (src_key, E, K) in targets.items():
+        _, layer_idx = classify_tensor_role(src_key, family)
+        if layer_idx is not None:
+            layers.add(layer_idx)
+        files = _module_stats_files(hessian_dir, out_key, src_key)
+        for p in files:
+            with safe_open(str(p), framework="pt", device="cpu") as f:
+                name = next((n for n in ("H_q", "H") if n in f.keys()), None)
+                if name is None:
+                    raise ValueError(f"Calibration file has no 'H_q' or 'H' tensor: {p}")
+                got = tuple(f.get_slice(name).get_shape())
+            if got not in ((K, K), (E, K, K)):
+                raise ValueError(f"Calibration shape {got} does not fit {src_key} (expected {(K, K)} or {(E, K, K)}): {p}")
+        used += bool(files)
+    if used == 0 and not any(
+        (hessian_dir / n).exists() for i in layers for n in (f"H_FP8_L{i}.npy", f"H_L{i}.npy", f"H_L{i:02d}.npy")
+    ):
+        example = next(iter(targets), "<module>.weight")
+        raise ValueError(
+            f"No file in {hessian_dir} matches a projection of this model, so nothing would be calibrated. "
+            f"Expected names like {example.removesuffix('.weight')}.safetensors or H_L<layer>.npy"
+        )
 
 
 def convert_model_janght(
@@ -1289,6 +1350,8 @@ def convert_model_janght(
     meta, wm = read_checkpoint_headers(mdir)
     family = detect_family(mdir, tensor_names=list(meta.keys()))
     tensor_specs: dict[str, dict[str, Any]] = plan["tensor_specs"]
+    if hdir is not None:
+        _check_calibration_dir(hdir, meta, tensor_specs, family)
     src_cfg = json.loads((mdir / "config.json").read_text())
     tcfg = src_cfg.get("text_config") if isinstance(src_cfg.get("text_config"), dict) else src_cfg
 
@@ -1526,6 +1589,16 @@ def convert_model_janght(
     nax_proj_total = 0
     nax_proj_aligned = 0
     formats_int8_direct: set[str] = set()
+    calibrated_modules: list[str] = []
+    uncalibrated_modules: list[str] = []
+
+    def _stats_for(
+        out_key: str, src_key: str, layer_idx: Optional[int], wt: torch.Tensor, eff_sq: Optional[np.ndarray]
+    ) -> Optional[list[Optional[MismatchStats]]]:
+        E_t = wt.shape[0] if wt.ndim == 3 else 1
+        st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
+        (calibrated_modules if st_l else uncalibrated_modules).append(out_key.removesuffix(".weight"))
+        return st_l
 
     resident_quant_bytes = 0
     ple_quant_bytes = 0
@@ -1576,8 +1649,7 @@ def convert_model_janght(
             kbits = normalize_rate(spec["kbits"])
             n_out = int(spec.get("max_outliers", 0))
             use_cs = bool(spec.get("use_col_scale", False))
-            E_t = wt.shape[0] if wt.ndim == 3 else 1
-            st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
+            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
             h_l = [s.H_q for s in st_l] if st_l else None
             enc = encode_tensor_jangt_torch(
                 wt,
@@ -1609,8 +1681,7 @@ def convert_model_janght(
                 formats_int8_direct.add("jangt")
         elif mode == "jangtq2":
             bits = int(spec["bits"])
-            E_t = wt.shape[0] if wt.ndim == 3 else 1
-            st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
+            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
             pk, sc, rep = encode_tensor_jangh_torch(
                 wt, bits=bits, stats_list=st_l, unit_gain=unit_gain, device=dev
             )
@@ -1630,8 +1701,7 @@ def convert_model_janght(
             gs = int(spec.get("group_size", 64))
             if wt.shape[-1] % gs != 0:
                 gs = 32
-            E_t = wt.shape[0] if wt.ndim == 3 else 1
-            st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq)
+            st_l = _stats_for(out_key, src_key, layer_idx, wt, eff_sq)
             pk, sc, bi, rep = encode_tensor_affine_torch(
                 wt,
                 bits=bits,
@@ -1915,7 +1985,7 @@ def convert_model_janght(
 
     # Stamp measured MTP proposal-head eligibility ONLY on calibrated bundles with native MTP
     mtp_stamped = False
-    is_calibrated = bool(hdir is not None or smoothquant_stats is not None)
+    is_calibrated = bool(calibrated_modules or smoothquant_stats is not None)
     if is_calibrated and family.has_mtp and not family.dspark_separate_sidecar:
         from ..mtp_head_guard import HeadLayoutMismatch, write_proposal_head_stamp
         try:
@@ -1951,6 +2021,8 @@ def convert_model_janght(
         "total_disk_gib": round(total_disk_bytes / GIB, 4),
         "num_shards": len(set(weight_map.values())),
         "num_quantized_modules": len(quant_block),
+        "calibrated_modules": len(calibrated_modules),
+        "uncalibrated_modules": sorted(uncalibrated_modules) if hdir is not None else [],
         "jangt_rates": sorted(jangt_rates_used),
         "jangh_widths": sorted(jangh_widths_used),
         "methods": dict(method_counts),
