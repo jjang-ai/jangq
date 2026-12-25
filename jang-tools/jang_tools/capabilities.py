@@ -152,7 +152,7 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     "minicpm_v4_7":     ("minicpm_v4_7",   "qwen3",       "qwen",     True,  "hybrid"),
     # Ripple / Ricursive & GPT-OSS
     "ricursive":        ("ricursive",      "qwen3",       "hermes",   False, "kv"),
-    "gpt_oss":          ("gpt_oss",        "harmony",     "harmony",  False, "kv"),
+    "gpt_oss":          ("gpt_oss",        "openai_gptoss", "glm47",  False, "kv"),
     # Bonsai / Bonsai-2.5
     "bonsai":           ("bonsai",         "qwen3",       "qwen",     False, "kv"),
     "bonsai2":          ("bonsai",         "qwen3",       "qwen",     False, "kv"),
