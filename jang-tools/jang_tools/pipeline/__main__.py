@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
             p_c.add_argument("--allow-dense-jangt", action="store_true")
         p_c.add_argument("--hessians", default=None)
         p_c.add_argument("--smoothquant-stats", default=None)
-        p_c.add_argument("--up-down-fold-alpha", type=float, default=0.0)
+        p_c.add_argument("--up-down-fold-alpha", type=float, default=None, help="default: automatic; 0 disables")
         p_c.add_argument("--plan", default=None, help="Optional precomputed plan JSON")
         p_c.add_argument("--device", default="auto")
         p_c.add_argument("--page-align", type=int, default=DEFAULT_PAGE_ALIGN)
