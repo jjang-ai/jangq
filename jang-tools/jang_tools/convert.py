@@ -707,6 +707,112 @@ def convert_model(
     model_path = Path(model_path)
     output_path = Path(output_path)
 
+    # Specialized modern multi-family architectures (Qwen4 MoE, DeepSeek V4/V4.1,
+    # GLM-5 Next, Muse-Glimmer, Hy4/Hy3, Inkling-2, Ling-3, MiniMax M3, MiMo V2,
+    # ERNIE 5.5, Step 3.7, Laguna, Spark-X2.5, Nanbeige, Kolibri-1, K2-Horizon,
+    # Dots-3, Ergo, MiniCPM 5) require the unified streaming converter so fused
+    # experts, SSD PLE/Engram tables, mHC, native FP4/FP8 trunks, zero-centered
+    # norms, VL towers, and DFly/DSpark/DFlash/MTP sidecars are handled cleanly.
+    _UNIFIED_PIPELINE_FAMILIES = frozenset({
+        "qwen4_moe",
+        "deepseek_v4",
+        "glm5_next",
+        "muse_glimmer",
+        "hy_v4_flash",
+        "hy3",
+        "inkling2",
+        "ling3",
+        "minimax_m3",
+        "mimo_v2",
+        "ernie5_5",
+        "step37",
+        "laguna",
+        "spark25",
+        "nanbeige",
+        "kolibri1",
+        "k2_horizon",
+        "dots3",
+        "ergo",
+        "minicpm5",
+    })
+    try:
+        from .pipeline.families import detect_family
+        from .pipeline.janght_builder import convert_model_janght, plan_model_janght
+
+        _detected_family = detect_family(model_path)
+    except Exception:
+        _detected_family = None
+
+    if _detected_family is not None and _detected_family.family in _UNIFIED_PIPELINE_FAMILIES:
+        _profile_bpw_map = {
+            "JANG_1L": 2.4,
+            "JANG_2S": 2.4,
+            "JANG_2M": 2.6,
+            "JANG_2L": 2.8,
+            "JANG_2K": 2.5,
+            "JANG_3S": 3.1,
+            "JANG_3M": 3.3,
+            "JANG_3L": 3.5,
+            "JANG_3K": 3.2,
+            "JANG_4S": 4.1,
+            "JANG_4M": 4.5,
+            "JANG_4L": 4.7,
+            "JANG_4K": 4.2,
+            "JANG_6M": 6.2,
+            "JANG_6K": 6.0,
+            "JANG_8M": 8.0,
+        }
+        prof_key = (profile or "").upper()
+        pipe_mode = "jangh" if hadamard else "affine"
+        eff_bpw = _profile_bpw_map.get(prof_key, float(target_bits))
+        _comp_overrides: dict[str, object] = {}
+        if split_gate_up_quant:
+            _comp_overrides["gate_spec"] = f"affine:{int(split_gate_bits)}"
+            _comp_overrides["up_spec"] = f"affine:{int(split_up_bits)}"
+        if n2_down_bits is not None:
+            _comp_overrides["down_spec"] = f"affine:{int(n2_down_bits)}"
+        if n2_self_attn_bits is not None:
+            _comp_overrides["attn_bits"] = int(n2_self_attn_bits)
+        if n2_shared_expert_gate_up_bits is not None:
+            _comp_overrides["shared_expert_bits"] = int(n2_shared_expert_gate_up_bits)
+        if n2_token_io_bits is not None:
+            _comp_overrides["embed_bits"] = int(n2_token_io_bits)
+        if n2_lm_head_bits is not None:
+            _comp_overrides["lm_head_bits"] = int(n2_lm_head_bits)
+        print(
+            f"\n  {_detected_family.display_name} detected ({_detected_family.model_type}) — "
+            f"routing through unified streaming JANG pipeline (mode={pipe_mode}, target_bpw={eff_bpw})."
+        )
+        plan = plan_model_janght(
+            model_path,
+            target_bpw=eff_bpw,
+            mode=pipe_mode,
+            component_overrides=_comp_overrides or None,
+        )
+        res = convert_model_janght(
+            model_path,
+            output_path,
+            plan,
+            device="auto",
+            page_align=page_align,
+            hessian_dir=gptq_hessian_dir,
+            smoothquant_stats=smoothquant_stats,
+            smoothquant_alpha=float(smoothquant_alpha),
+            smoothquant_mode=str(smoothquant_mode),
+            smoothquant_max_crest=float(smoothquant_max_crest) if smoothquant_max_crest is not None else 16.0,
+            mac_int8_opt=bool(mac_int8_opt),
+            use_mse_clip=(str(quantization_method).lower() != "rtn"),
+        )
+        return {
+            "output_path": str(output_path),
+            "actual_bits": round(float(res["whole_model_bpw"]), 2),
+            "total_weight_gb": round(float(res["total_disk_gib"]), 2),
+            "resident_gib": res["resident_gib"],
+            "ple_gib": res["ple_gib"],
+            "canonical_tag": res["canonical_tag"],
+            "family": res["family"],
+        }
+
     print(f"\n{'='*60}")
     print(f"  JANG Convert v2")
     print(f"  Created by Jinho Jang (eric@jangq.ai)")

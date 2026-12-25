@@ -33,11 +33,23 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     # visible content, not in an auto-opened reasoning prefix.
     "zaya":              ("zaya",        "qwen3",       "zaya_xml", False, "hybrid"),
     "zaya1_vl":          ("zaya1_vl",    "qwen3",       "zaya_xml", False, "hybrid"),
-    # Qwen 3.5 / 3.6 family (hybrid SSM + attention)
+    # Qwen 3.5 / 3.6 / 3.8 / 4 family (hybrid SSM/GDN + attention)
     "qwen3_5":          ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
     "qwen3_5_text":     ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
     "qwen3_5_moe":      ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
     "qwen3_5_moe_text": ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_6":          ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_6_text":     ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_6_moe":      ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_6_moe_text": ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_8":          ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_8_text":     ("qwen3_5",     "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_8_moe":      ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen3_8_moe_text": ("qwen3_5_moe", "qwen3",       "qwen3_coder", True, "hybrid"),
+    "qwen4_moe":        ("qwen4_moe",   "qwen3",       "qwen",        True, "hybrid"),
+    "qwen4_moe_text":   ("qwen4_moe",   "qwen3",       "qwen",        True, "hybrid"),
+    "qwen4_exp":        ("qwen4_moe",   "qwen3",       "qwen",        True, "hybrid"),
+    "qwen4_exp_text":   ("qwen4_moe",   "qwen3",       "qwen",        True, "hybrid"),
     "qwen3_next":       ("qwen3_next",  "qwen3",       "qwen",     True,  "hybrid"),
     "qwen3":            ("qwen3",       "qwen3",       "qwen",     True,  "kv"),
     # MiniMax M2.x
@@ -49,29 +61,33 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     # think_in_template=False: generation must start in visible content.
     "minimax_m3":       ("minimax_m3",  "minimax_m3",  "minimax_m3", False, "kv"),
     "minimax_m3_vl":    ("minimax_m3",  "minimax_m3",  "minimax_m3", False, "kv"),
-    # MiMo V2.5 — hybrid full-attention + SWA KV. Cache topology details
-    # live in the MiMo converter/runtime metadata; the shared capability stamp
-    # keeps generic JANG restamping on the XML reasoning/tool parser path.
+    # MiMo V2.5 / V2.6 Omni — hybrid full-attention + SWA KV.
     "mimo_v2":          ("mimo_v2",     "think_xml",   "xml_function", False, "kv"),
     "mimo_v2_flash":    ("mimo_v2",     "think_xml",   "xml_function", False, "kv"),
-    # GLM 5.x (MLA + DSA)
+    "mimo_v2_6":        ("mimo_v2",     "think_xml",   "xml_function", False, "kv"),
+    "mimo_v26":         ("mimo_v2",     "think_xml",   "xml_function", False, "kv"),
+    "mimo_v2_omni":     ("mimo_v2",     "think_xml",   "xml_function", False, "kv"),
+    # GLM 5.x (MLA + DSA) & GLM-5 Next
     "glm_moe_dsa":      ("glm5",        "deepseek_r1", "deepseek", True,  "mla"),
     "glm5":             ("glm5",        "deepseek_r1", "deepseek", True,  "mla"),
-    # DeepSeek V4 (MLA + CSA/HCA + mHC + hash routing).
-    # DSV4 emits its own DSML tool-call format (`<｜DSML｜invoke ...`),
-    # NOT the plain DeepSeek-R1 format. The dsml_tool_parser registers
-    # both "dsml" and "deepseek_v4" as aliases. Stamping "deepseek" here
-    # routed freshly-converted DSV4 bundles through the wrong parser.
+    "glm5_next":        ("glm5_next",   "glm_think_block", "glm_xml_args", True, "mla"),
+    "glm5_next_vl":     ("glm5_next",   "glm_think_block", "glm_xml_args", True, "mla"),
+    # DeepSeek V4 / V4.1-Flash-1214 (MLA + CSA/HCA + mHC + Engram).
     "deepseek_v4":      ("deepseek_v4", "deepseek_r1", "dsml",     True,  "mla"),
+    "deepseek_v41":     ("deepseek_v41", "deepseek_r1", "dsml_v41", True, "mla"),
+    "deepseek_v4_1":    ("deepseek_v41", "deepseek_r1", "dsml_v41", True, "mla"),
     # GLM 4 (dense + MoE, no MLA)
     "glm4":             ("glm4",        "deepseek_r1", "glm47",    False, "kv"),
     "glm4_moe":         ("glm4_moe",    "deepseek_r1", "glm47",    False, "kv"),
-    # Nemotron (hybrid SSM)
+    # Nemotron (hybrid SSM: H / Omni / Bolt)
     "nemotron_h":       ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
+    "nemotron_h_v2":    ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
+    "nemotron_omni":    ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
+    "nemotron_bolt":    ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
+    "nemotron_bolt_vl": ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
     # openPangu v2 — deepseek_r1 reasoning with its OWN tool dialect, and
     # think_in_template=True (the template opens the reasoning rail itself).
     "openpangu_v2":     ("openpangu_v2", "deepseek_r1", "openpangu", True, "kv"),
-    "nemotron_h_v2":    ("nemotron_h",  "deepseek_r1", "nemotron", True,  "hybrid"),
     # Mistral 4 (MLA)
     "mistral3":         ("mistral4",    "mistral",     "mistral",  False, "mla"),
     "mistral4":         ("mistral4",    "mistral",     "mistral",  False, "mla"),
@@ -107,6 +123,40 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     # `content` null — visible as empty UI bubbles on thinking-off prompts.
     "bailing_hybrid":   ("bailing_hybrid", "deepseek_r1", "deepseek", False, "hybrid"),
     "bailing_moe_v2_5": ("bailing_hybrid", "deepseek_r1", "deepseek", False, "hybrid"),
+    "bailing_moe_v3":   ("ling3",          "deepseek_r1", "deepseek", False, "hybrid"),
+    "bailing_moe_v3_vl": ("ling3",         "deepseek_r1", "deepseek", False, "hybrid"),
+    "ling3":            ("ling3",          "deepseek_r1", "deepseek", False, "hybrid"),
+    # Inkling / Inkling-2 — channel-switched reasoning (<|content_thinking|> / <|content_text|>)
+    "inkling":          ("inkling",        "inkling",     "inkling",  False, "hybrid"),
+    "inkling_mm_model": ("inkling",        "inkling",     "inkling",  False, "hybrid"),
+    "inkling2":         ("inkling2",       "inkling",     "inkling",  False, "kv"),
+    "inkling2_loop":    ("inkling2",       "inkling",     "inkling",  False, "kv"),
+    "inkling2_mini":    ("inkling2",       "inkling",     "inkling",  False, "kv"),
+    # Hy4 / Hy4.1-Flash — <think:opensource>...</think:opensource> + Engram + DFly2.1
+    "hy3":              ("hy_v3",          "qwen3",       "hunyuan",  False, "kv"),
+    "hy_v4_flash":      ("hy_v4_flash",    "hy4",         "hunyuan",  False, "kv"),
+    "lyber_hy4":        ("hy_v4_flash",    "hy4",         "hunyuan",  False, "kv"),
+    "hy4":              ("hy_v4_flash",    "hy4",         "hunyuan",  False, "kv"),
+    # ERNIE 5.5 — <ernie:think>...</ernie:think> + ernie tool parser
+    "ernie5_5":         ("ernie5_5",       "ernie",       "ernie",    False, "kv"),
+    "ernie5_5_moe":     ("ernie5_5",       "ernie",       "ernie",    False, "kv"),
+    "ernie4_5_moe":     ("ernie5_5",       "ernie",       "ernie",    False, "kv"),
+    # Dots-3 / Dots3-Note — plain <think>...</think> + dots tool parser
+    "dots3":            ("dots3",          "dots3",       "dots",     False, "kv"),
+    "dots3_note":       ("dots3",          "dots3",       "dots",     False, "kv"),
+    # Amazon Ergo — <ctrl1>...</ctrl2> reasoning + ergo tool parser
+    "ergo":             ("ergo",           "ergo",        "ergo",     True,  "kv"),
+    # MiniCPM-V 4.7 / MiniCPM 5
+    "minicpm5":         ("minicpm5",       "qwen3",       "minicpm5", False, "kv"),
+    "minicpmv4_7":      ("minicpm_v4_7",   "qwen3",       "qwen",     True,  "hybrid"),
+    "minicpm_v4_7":     ("minicpm_v4_7",   "qwen3",       "qwen",     True,  "hybrid"),
+    # Ripple / Ricursive & GPT-OSS
+    "ricursive":        ("ricursive",      "qwen3",       "hermes",   False, "kv"),
+    "gpt_oss":          ("gpt_oss",        "harmony",     "harmony",  False, "kv"),
+    # Bonsai / Bonsai-2.5
+    "bonsai":           ("bonsai",         "qwen3",       "qwen",     False, "kv"),
+    "bonsai2":          ("bonsai",         "qwen3",       "qwen",     False, "kv"),
+    "bonsai_2_5":       ("bonsai",         "qwen3",       "qwen",     False, "kv"),
     # Spark-X2.5 (XHToken) — dense, mixed sliding/full attention 3:1 with a
     # different rope per layer type, fused q_k_v_proj and a per-head sigmoid
     # attention output gate.
@@ -126,9 +176,6 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     "lfm2_moe":         ("lfm2_moe",   "qwen3",       "lfm2",     False, "hybrid"),
     "lfm2_5":           ("lfm2_moe",   "qwen3",       "lfm2",     False, "hybrid"),
     "lfm25":            ("lfm2_moe",   "qwen3",       "lfm2",     False, "hybrid"),
-    # Inkling combines KV attention and persistent short-convolution state.
-    "inkling":          ("inkling",   "inkling",     "inkling",  False, "hybrid"),
-    "inkling_mm_model": ("inkling",   "inkling",     "inkling",  False, "hybrid"),
     # StepFun Step 3.7 Flash is a Step3p7 VLM wrapper around Step3p5 text
     # weights. The chat template opens <think> on assistant prefill and the
     # official serving recipes use the Step3p5 XML tool parser. Attention is

@@ -218,6 +218,23 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
     default_bpw = 4.0 if mode == "affine" else (2.5 if mode == "jangh" else None)
     target_bpw = args.target_bpw if args.target_bpw is not None else default_bpw
 
+    _comp_overrides = {
+        k: v
+        for k, v in {
+            "gate_up_spec": getattr(args, "gate_up_spec", None),
+            "gate_spec": getattr(args, "gate_spec", None),
+            "up_spec": getattr(args, "up_spec", None),
+            "down_spec": getattr(args, "down_spec", None),
+            "attn_bits": getattr(args, "attn_bits", None),
+            "shared_expert_bits": getattr(args, "shared_expert_bits", None),
+            "embed_bits": getattr(args, "embed_bits", None),
+            "lm_head_bits": getattr(args, "lm_head_bits", None),
+            "vision_mode": getattr(args, "vision_mode", "auto"),
+            "mtp_mode": getattr(args, "mtp_mode", "preserve"),
+            "ple_mode": getattr(args, "ple_mode", "auto"),
+        }.items()
+        if v is not None
+    }
     plan = (
         json.loads(Path(args.plan).read_text())
         if getattr(args, "plan", None)
@@ -230,6 +247,7 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
             allow_dense_jangt=bool(getattr(args, "allow_dense_jangt", False)),
             preserve_fp4_int8=bool(getattr(args, "preserve_fp4_int8", False)),
             cuda_tp=int(getattr(args, "cuda_tp", 1)),
+            component_overrides=_comp_overrides or None,
         )
     )
 
@@ -270,6 +288,14 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
         use_mse_clip=not bool(getattr(args, "no_mse_clip", False)),
         unit_gain=not bool(getattr(args, "no_unit_gain", False)),
         dspark_kbits=float(getattr(args, "dspark_kbits", 1.0)),
+        vision_mode=str(getattr(args, "vision_mode", "auto") or "auto"),
+        mtp_mode=str(getattr(args, "mtp_mode", "preserve") or "preserve"),
+        dflash_mode=str(getattr(args, "dflash_mode", "preserve") or "preserve"),
+        dflash_path=getattr(args, "dflash_path", None),
+        dfly_mode=str(getattr(args, "dfly_mode", "preserve") or "preserve"),
+        dfly_path=getattr(args, "dfly_path", None),
+        dspark_mode=str(getattr(args, "dspark_mode", "preserve") or "preserve"),
+        dspark_path=getattr(args, "dspark_path", None),
     )
     if args.json:
         print(json.dumps(res, indent=2))
@@ -559,6 +585,29 @@ def main():
         p.add_argument("--preserve-fp4-int8", action="store_true", help="Enable bit-exact MXFP4-INT8 preservation")
         p.add_argument("--cuda-tp", type=int, default=1, help="Tensor-parallel degree for CUDA H128/H32 alignment")
         p.add_argument("--dspark-kbits", type=float, default=1.0, help="JANGT bitrate for DSpark drafter experts (default: 1.0)")
+        p.add_argument("--gate-up-spec", default=None, help="Override gate_proj & up_proj spec (e.g. affine:4, jangtq2:3, jangt:2.0)")
+        p.add_argument("--gate-spec", default=None, help="Override gate_proj spec independently (split gate/up)")
+        p.add_argument("--up-spec", default=None, help="Override up_proj spec independently (split gate/up)")
+        p.add_argument("--down-spec", default=None, help="Override down_proj spec (e.g. affine:4, jangtq2:3, jangt:2.5)")
+        p.add_argument("--attn-bits", type=int, choices=[4, 6, 8], default=None, help="Override attention projection bit-width")
+        p.add_argument("--shared-expert-bits", type=int, choices=[4, 6, 8], default=None, help="Override shared expert bit-width")
+        p.add_argument("--embed-bits", type=int, choices=[4, 6, 8], default=None, help="Override embedding bit-width")
+        p.add_argument("--lm-head-bits", type=int, choices=[4, 6, 8], default=None, help="Override lm_head bit-width")
+        p.add_argument("--vision-mode", choices=["auto", "keep", "q8", "q6", "q4", "strip"], default="auto",
+                       help="Vision/VL tower handling: auto, keep (BF16), q8/q6/q4 (slim VL), or strip (text-only)")
+        p.add_argument("--mtp-mode", choices=["preserve", "q8", "q6", "q4", "strip"], default="preserve",
+                       help="Native MTP head handling: preserve, q8/q6/q4, or strip")
+        p.add_argument("--ple-mode", choices=["auto", "q4", "q8", "keep"], default="auto",
+                       help="SSD PLE/Engram table handling: auto, q4, q8, or keep")
+        p.add_argument("--dflash-mode", choices=["preserve", "q4", "q8", "strip"], default="preserve",
+                       help="DFlash-2 drafter handling: preserve, q4/q8 (slim linears + BF16 codebooks), or strip")
+        p.add_argument("--dflash-path", default=None, help="Optional external DFlash-2 drafter directory to bundle")
+        p.add_argument("--dfly-mode", choices=["preserve", "q4", "q8", "strip"], default="preserve",
+                       help="DFly2 drafter handling: preserve, q4/q8, or strip")
+        p.add_argument("--dfly-path", default=None, help="Optional external DFly2 drafter directory to bundle")
+        p.add_argument("--dspark-mode", choices=["preserve", "jangt", "strip"], default="preserve",
+                       help="DSpark drafter handling: preserve/jangt or strip")
+        p.add_argument("--dspark-path", default=None, help="Optional external DSpark drafter directory to bundle")
         p.add_argument("--no-mse-clip", action="store_true", help="Disable MSE-Clip+LS for calibration-free affine tensors")
         p.add_argument("--no-unit-gain", action="store_true", help="Disable variance-preserving unit-gain fold on JANGH")
         p.add_argument("--device", default="auto", help="Compute device (auto/mps/cuda/cpu)")
@@ -653,6 +702,9 @@ def main():
     from .recommend import register as _register_recommend
     _register_recommend(subparsers)
 
+    from .calibrate_cli import register as _register_calibrate
+    _register_calibrate(subparsers)
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -666,7 +718,7 @@ def main():
 
     suppress_banner = args.quiet_text or (
         args.command in ("inspect-source", "examples", "modelcard", "inference",
-                         "profiles", "capabilities", "estimate-model", "publish", "recommend",
+                         "profiles", "capabilities", "estimate-model", "publish", "recommend", "calibrate",
                          "families", "plan", "janght", "jangh", "affine", "align", "audit-int8")
         and getattr(args, "json", False)
     )

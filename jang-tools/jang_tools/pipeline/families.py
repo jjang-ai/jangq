@@ -44,6 +44,7 @@ class FamilySpec:
     has_audio: bool = False
     has_mtp: bool = False
     has_dflash2: bool = False
+    has_dfly2: bool = False
     has_dspark: bool = False
     dspark_separate_sidecar: bool = False
     swiglu_limit: Optional[float] = None
@@ -116,6 +117,7 @@ class FamilySpec:
             "has_audio": self.has_audio,
             "has_mtp": self.has_mtp,
             "has_dflash2": self.has_dflash2,
+            "has_dfly2": self.has_dfly2,
             "has_dspark": self.has_dspark,
             "dspark_separate_sidecar": self.dspark_separate_sidecar,
             "swiglu_limit": self.swiglu_limit,
@@ -219,6 +221,7 @@ def detect_family(
         or (tensor_names and any(n.startswith("mtp.") for n in tensor_names))
     )
     has_dflash2 = bool(model_dir and (model_dir / "dflash2").is_dir())
+    has_dfly2 = bool(model_dir and ((model_dir / "dfly2").is_dir() or (model_dir / "dfly").is_dir()))
     has_dspark = bool(model_dir and (model_dir / "dspark").is_dir())
     native_fp4, native_fp8 = _detect_native_fp_quant(config)
 
@@ -238,7 +241,7 @@ def detect_family(
             has_mhc=bool(_cfg_get(config, "hc_count", default=0) or True),
             has_ple_or_engram=bool(ple_ids or ngram_shards),
             has_vision=has_vision,
-            has_mtp=has_mtp or True,
+            has_mtp=has_mtp,
             has_dflash2=has_dflash2,
             is_zero_centered_norm=True,
             supports_up_down_fold=True,
@@ -248,6 +251,34 @@ def detect_family(
             ple_quant_group_size=32,
             ple_isolated_shards=True,
             ple_excluded_from_bpw=True,
+            force_keep_patterns=(
+                "layernorm",
+                "rmsnorm",
+                ".norm.weight",
+                ".q_norm.weight",
+                ".k_norm.weight",
+                ".hc_norm.weight",
+                ".norm_key.weight",
+                ".norm_query.weight",
+                ".norm_conv.weight",
+                "a_log",
+                "dt_bias",
+                "e_score_correction_bias",
+                "attention_sinks",
+                "attn_sink",
+                "layer_multipliers",
+                "ngram_heads_offsets",
+                "ngram_heads_vocab_sizes",
+                ".mlp.gate.weight",
+                ".mlp.shared_expert_gate.weight",
+                ".linear_attn.in_proj_a.weight",
+                ".linear_attn.in_proj_b.weight",
+                ".block_inject_weight.weight",
+                ".input_mix_weight_down.weight",
+                ".input_mix_weight_up.weight",
+                ".pos_embed.weight",
+                "visual.",
+            ),
             role_min_bits={
                 "router": 8.0,
                 "lm_head": 6.0,
@@ -308,10 +339,16 @@ def detect_family(
         )
 
     # 3. DeepSeek V4 / V4.1-Flash-1214 / V3 / V3.2 (MLA + DSA + mHC + Engram + DSpark)
+    # Only match generic kv_lora_rank fallback when model_type does NOT explicitly belong to
+    # another MLA family (GLM-5 Next, Ling-3/BailingMoE, Mistral 3/4, etc.).
+    _non_deepseek_mla = any(
+        k in (top_mt + " " + txt_mt + " " + archs)
+        for k in ("glm", "bailing", "ling", "mistral", "kimi", "minimax", "qwen", "minicpm")
+    )
     if (
         any(k in (top_mt, txt_mt) for k in ("deepseek_v4", "deepseek_v41", "deepseek_v3", "deepseek_v32", "deepseek_v2"))
         or "deepseek" in archs
-        or (_cfg_get(config, "kv_lora_rank", default=0) and num_experts >= 64)
+        or (not _non_deepseek_mla and _cfg_get(config, "kv_lora_rank", default=0) and num_experts >= 64)
     ):
         has_engram = bool(
             _cfg_get(config, "engram_vocab_size", "engram_layer_ids", default=None)
@@ -419,6 +456,37 @@ def detect_family(
             vocab_size=vocab_size,
             notes="Mamba-2 mixer.in_proj/out_proj + conv1d + fc1/fc2_latent_proj protected; "
                   "gate-less relu2 up_proj is the squaring amplifier (never drop to naive 2-bit affine).",
+        )
+
+    # 4b. MiniCPM-V 4.7 / MiniCPM 5 (must precede Qwen3-Next because MiniCPM-V-4.7 wraps qwen3_5_moe_text)
+    if (
+        any(k in (top_mt, txt_mt) for k in ("minicpm5", "minicpmv4_7", "minicpm_v4_7", "minicpmv5"))
+        or any(k in archs for k in ("minicpm5", "minicpmv4_7", "minicpmv5"))
+    ):
+        has_gdn_mc = bool(_cfg_get(config, "layer_types", "linear_num_value_heads", default=None))
+        return FamilySpec(
+            family="minicpm5",
+            display_name="MiniCPM-V 4.7 / MiniCPM 5 (VL + Hybrid / Dense)",
+            model_type=top_mt or txt_mt or "minicpm5",
+            is_moe=num_experts > 1,
+            is_hybrid_ssm_or_linear=has_gdn_mc,
+            has_vision=has_vision,
+            has_audio=has_audio,
+            has_mtp=has_mtp,
+            has_dspark=has_dspark,
+            is_zero_centered_norm=has_gdn_mc,
+            supports_up_down_fold=True,
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="MiniCPM-V 4.7 / MiniCPM 5: protected vision/router/attention + optional DSpark drafter.",
         )
 
     # 5. Qwen3.5 / 3.6 / 3.8 MoE & Qwen3-Next (Hybrid GDN + Full Attention + MoE)
@@ -567,7 +635,10 @@ def detect_family(
         )
 
     # 9. Ling 3 / BailingMoE-v3 (KDA + post-SiLU clamp)
-    if any(k in (top_mt, txt_mt) for k in ("bailing_moe_v3", "bailing_moe_v2", "bailing_moe", "ling3")) or "bailing" in archs:
+    if (
+        any(k in (top_mt, txt_mt) for k in ("bailing_moe_v3", "bailing_moe_v3_vl", "bailing_moe_v2", "bailing_moe", "bailing_hybrid", "ling3"))
+        or "bailing" in archs
+    ):
         return FamilySpec(
             family="ling3",
             display_name="Ling-3 / BailingMoE (KDA Linear Attn + MoE)",
@@ -718,6 +789,244 @@ def detect_family(
             notes="Short-conv kernels stay high-precision; MoE variants support JANGHT.",
         )
 
+    # 13b. Hy4 / Hy4.1-Flash (NVFP4 + Engram SSD table + DFly2.1)
+    if any(k in (top_mt, txt_mt) for k in ("hy_v4_flash", "lyber_hy4", "hy4")) or "hyv4" in archs:
+        has_engram_hy = bool(
+            _cfg_get(config, "engram_vocab_size", "engram_layer_ids", default=None)
+            or (model_dir and (model_dir / "engram").is_dir())
+            or (tensor_names and any("engram" in n.lower() for n in tensor_names))
+        )
+        return FamilySpec(
+            family="hy_v4_flash",
+            display_name="Hy4 / Hy4.1-Flash (MoE + SSD Engram + DFly2.1)",
+            model_type=top_mt or txt_mt or "hy_v4_flash",
+            is_moe=num_experts > 1,
+            has_ple_or_engram=has_engram_hy,
+            has_vision=has_vision,
+            has_dflash2=has_dflash2,
+            has_dfly2=has_dfly2 or bool(_cfg_get(config, "dfly_config", default=None)),
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            ple_excluded_from_bpw=has_engram_hy,
+            role_min_bits={
+                "router": 8.0,
+                "lm_head": 6.0,
+                "embed": 6.0,
+                "attn_o": 6.0,
+                "attn_qkv": 6.0,
+                "shared_expert": 6.0,
+                "vision": 6.0,
+            },
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="SSD Engram tables stay unmodified on SSD (excluded from whole-model bpw); DFly2.1 drafter preserved.",
+        )
+
+    # 13b2. Hy3 / Hunyuan 3 MoE & Dense
+    if any(k in (top_mt, txt_mt) for k in ("hy_v3", "hy3", "hunyuan_v1_moe", "hunyuan_v1_dense")) or "hunyuan" in archs:
+        return FamilySpec(
+            family="hy3",
+            display_name="Hunyuan 3 / Hy3 (MoE / Dense + Shared Expert)",
+            model_type=top_mt or txt_mt or "hy_v3",
+            is_moe=num_experts > 1,
+            has_vision=has_vision,
+            has_dfly2=has_dfly2,
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="Hunyuan 3 contract: protected router/shared_expert/attention + JANG/JANGH/JANGHT routed experts.",
+        )
+
+    # 13c. ERNIE 5.5 / 4.5 MoE (+ DSpark)
+    if any(k in (top_mt, txt_mt) for k in ("ernie5_5", "ernie5_5_moe", "ernie4_5_moe")) or "ernie" in archs:
+        return FamilySpec(
+            family="ernie5_5",
+            display_name="ERNIE 5.5 / 4.5 MoE",
+            model_type=top_mt or txt_mt or "ernie5_5_moe",
+            is_moe=num_experts > 1,
+            has_vision=has_vision,
+            has_dspark=has_dspark,
+            supports_up_down_fold=False,
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="ERNIE MoE contract: protected router/attention/shared expert + optional DSpark drafter.",
+        )
+
+    # 13c2. Step 3.5 / Step 3.7 Flash (MoE + NVFP4 + Vision)
+    if any(k in (top_mt, txt_mt) for k in ("step3p5", "step3p7", "step37", "step3_7")) or "step3p" in archs:
+        return FamilySpec(
+            family="step37",
+            display_name="Step 3.5 / Step 3.7 Flash (MoE + VL + NVFP4)",
+            model_type=top_mt or txt_mt or "step3p7",
+            is_moe=num_experts > 1,
+            has_vision=has_vision,
+            has_mtp=has_mtp,
+            supports_up_down_fold=False,
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="Step 3.5/3.7 Flash contract: protected router/attention/shared expert + optional VL + FP4-INT8/JANGHT.",
+        )
+
+    # 13d. ZAYA / ZAYA1-VL (CCA attention + MoE)
+    if any(k in (top_mt, txt_mt) for k in ("zaya", "zaya1_vl")) or "zaya" in archs:
+        return FamilySpec(
+            family="zaya",
+            display_name="ZAYA / ZAYA1-VL (CCA Attention + MoE)",
+            model_type=top_mt or txt_mt or "zaya",
+            is_moe=num_experts > 1,
+            is_hybrid_ssm_or_linear=True,
+            has_vision=has_vision,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="CCA attention + top-1 MoE; supports JANG, JANGH, JANGHT, and ZAYA JANGTQ.",
+        )
+
+    # 13e. Laguna / Poolside (Hybrid Full+SWA MoE)
+    if "laguna" in (top_mt, txt_mt) or "laguna" in archs:
+        return FamilySpec(
+            family="laguna",
+            display_name="Laguna / Poolside (Hybrid Full+SWA MoE)",
+            model_type=top_mt or txt_mt or "laguna",
+            is_moe=num_experts > 1,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="Hybrid full/SWA MoE with softplus attention gating and sigmoid router bias.",
+        )
+
+    # 13e2. Mistral 3 / Mistral 4 (MLA + Vision / Pixtral)
+    if any(k in (top_mt, txt_mt) for k in ("mistral3", "mistral4")) or "mistral4" in archs:
+        return FamilySpec(
+            family="mistral4",
+            display_name="Mistral 3 / Mistral 4 (MLA + Vision)",
+            model_type=top_mt or txt_mt or "mistral4",
+            is_moe=num_experts > 1,
+            has_mla=bool(_cfg_get(config, "kv_lora_rank", default=0) or "mistral4" in (top_mt + txt_mt)),
+            has_vision=has_vision,
+            native_fp4_source=native_fp4,
+            native_fp8_trunk=native_fp8,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 8.0, "mla_latent": 8.0, "vision": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="Mistral 3/4 MLA + Vision: protect MLA latent projections and vision projector.",
+        )
+
+    # 13e3. Bonsai / Bonsai-2.5 (Wide-K Dense) & OpenPangu v2
+    if any(k in (top_mt, txt_mt) for k in ("bonsai", "bonsai2", "bonsai_2_5")) or "bonsai" in archs:
+        return FamilySpec(
+            family="bonsai",
+            display_name="Bonsai / Bonsai-2.5 (Wide-K Dense Transformer)",
+            model_type=top_mt or txt_mt or "bonsai",
+            is_moe=False,
+            has_vision=has_vision,
+            prefer_jangt_routed_gu=False,
+            prefer_jangh_routed_dn=True,
+            dense_jangh_native=True,
+            role_min_bits={"lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "attn_qkv": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            vocab_size=vocab_size,
+            notes="Wide-K dense transformer; supports 2-pass zero-DRAM FWHT+INT8, JANG Affine, JANGH2/3/4.",
+        )
+
+    if any(k in (top_mt, txt_mt) for k in ("openpangu_v2", "openpangu")) or "openpangu" in archs:
+        return FamilySpec(
+            family="openpangu",
+            display_name="OpenPangu v2",
+            model_type=top_mt or txt_mt or "openpangu_v2",
+            is_moe=num_experts > 1,
+            has_vision=has_vision,
+            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0},
+            num_layers=num_layers,
+            hidden_size=hidden_size,
+            intermediate_size=inter_size,
+            moe_intermediate_size=moe_inter,
+            num_experts=num_experts,
+            num_experts_per_tok=top_k,
+            vocab_size=vocab_size,
+            notes="OpenPangu v2: protected attention/head + JANG/JANGH/JANGHT.",
+        )
+
+    # 13f. Spark-X2.5 / Nanbeige / Kolibri-1 / K2-Horizon / Dots-3 / Ergo / MiniCPM5
+    for _fam_key, _fam_types, _disp, _zc, _ud in (
+        ("spark25", ("spark2_5", "spark25"), "Spark-X2.5 (3:1 SWA/Full + Gated Attn)", False, True),
+        ("nanbeige", ("nanbeige",), "Nanbeige 4.x (Looped Transformer)", False, True),
+        ("kolibri1", ("kolibri1",), "Kolibri 1 (Dense Transformer)", False, True),
+        ("k2_horizon", ("k2_horizon",), "K2-Horizon (IFM Dense)", False, True),
+        ("dots3", ("dots3", "dots3_note"), "Dots-3 / Dots3-Note", False, True),
+        ("ergo", ("ergo",), "Amazon Ergo (MoE / Dense + DSpark)", False, True),
+        ("ricursive", ("ricursive",), "Ripple / Ricursive (Recursive Dense Transformer)", False, True),
+        ("gpt_oss", ("gpt_oss",), "GPT-OSS (MoE + MXFP4 / SwiGLU)", False, False),
+    ):
+        if any(k in (top_mt, txt_mt) for k in _fam_types) or _fam_key in archs:
+            return FamilySpec(
+                family=_fam_key,
+                display_name=_disp,
+                model_type=top_mt or txt_mt or _fam_types[0],
+                is_moe=num_experts > 1,
+                has_vision=has_vision,
+                has_dspark=has_dspark,
+                is_zero_centered_norm=_zc,
+                supports_up_down_fold=_ud,
+                prefer_jangt_routed_gu=num_experts > 1,
+                prefer_jangh_routed_dn=True,
+                dense_jangh_native=True,
+                role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "attn_qkv": 6.0, "vision": 6.0},
+                num_layers=num_layers,
+                hidden_size=hidden_size,
+                intermediate_size=inter_size,
+                moe_intermediate_size=moe_inter,
+                num_experts=num_experts,
+                num_experts_per_tok=top_k,
+                vocab_size=vocab_size,
+                notes=f"{_disp}: supports JANG Affine (Mac INT8 NAX), JANGH2/3/4, and JANGHT.",
+            )
+
     # 14. Generic MoE / Dense Transformer (Llama, Mistral, Mixtral, Phi, Bonsai, Nanbeige, etc.)
     if num_experts > 1:
         return FamilySpec(
@@ -778,6 +1087,22 @@ SUPPORTED_FAMILIES: tuple[dict[str, str], ...] = (
     {"family": "mimo_v2", "models": "MiMo V2 / V2.6 Omni (SWA + MoE + VL/Audio)", "modes": "JANG, JANGH, JANGHT, FP4-INT8"},
     {"family": "glm5_next", "models": "GLM-5 Next / GLM-4 MoE (DSA + mHC)", "modes": "JANG, JANGH, JANGHT"},
     {"family": "lfm2", "models": "LFM2 / LFM2.5 (Short-Conv + Attention)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "hy_v4_flash", "models": "Hy4 / Hy4.1-Flash (NVFP4 + SSD Engram + DFly2.1)", "modes": "JANG, JANGH, JANGHT, FP4-INT8"},
+    {"family": "hy3", "models": "Hunyuan 3 / Hy3 (MoE / Dense)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "ernie5_5", "models": "ERNIE 5.5 / 4.5 MoE (+ DSpark)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "step37", "models": "Step 3.5 / Step 3.7 Flash (MoE + VL + NVFP4)", "modes": "JANG, JANGH, JANGHT, FP4-INT8"},
+    {"family": "zaya", "models": "ZAYA / ZAYA1-VL (CCA + MoE)", "modes": "JANG, JANGH, JANGHT, JANGTQ"},
+    {"family": "laguna", "models": "Laguna / Poolside (Hybrid Full+SWA MoE)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "mistral4", "models": "Mistral 3 / Mistral 4 (MLA + Vision)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "bonsai", "models": "Bonsai / Bonsai-2.5 (Wide-K Dense)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "openpangu", "models": "OpenPangu v2", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "spark25", "models": "Spark-X2.5 (3:1 SWA/Full + Gated Attn)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "nanbeige", "models": "Nanbeige 4.x (Looped Transformer)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "kolibri1", "models": "Kolibri 1 (Dense Transformer)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "k2_horizon", "models": "K2-Horizon (IFM Dense)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "dots3", "models": "Dots-3 / Dots3-Note", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "ergo", "models": "Amazon Ergo (+ DSpark)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "minicpm5", "models": "MiniCPM 5 (Dense / VL)", "modes": "JANG, JANGH, JANGHT"},
     {"family": "generic_moe", "models": "Mixtral, DBRX, Generic MoE", "modes": "JANG, JANGH, JANGHT"},
     {"family": "generic_dense", "models": "Llama, Mistral, Phi, Bonsai, Nanbeige, Generic Dense", "modes": "JANG, JANGH, JANGHT"},
 )

@@ -114,26 +114,31 @@ For wide dense projections (e.g. `12288+` hidden width) that can exceed Metal co
 
 ### 3.3 Unified Multi-Family JANGHT / JANGH / JANG Affine (Apple Silicon & NVIDIA CUDA)
 
-The unified `jang_tools.pipeline` engine handles all 15 architecture families (Qwen4 MoE / Flash-Next, Muse-Glimmer 1.5, Qwen3-Next, DeepSeek-V4.1, Qwen 27B Dense, Nemotron-H/Omni/Bolt, Gemma 4, Inkling 2, Ling 3, MiniMax M3, MiMo V2, GLM-5 Next, LFM2, and generic MoE/dense) from real safetensors headers with zero RAM overhead during planning:
+The unified `jang_tools.pipeline` engine handles 33+ architecture families (Qwen4 MoE / Flash-Next / Allosaurus, Muse-Glimmer 1.5, Qwen3-Next / 3.5 / 3.6 / 3.8, DeepSeek-V4.1 / V4 / V3, Qwen 27B Dense, Nemotron-H/Omni/Bolt, Gemma 4, Inkling 2, Ling 3 / BailingMoE-v3, MiniMax M3, MiMo V2 / V2.6 Omni, GLM-5 Next, LFM2 / LFM2.5, Hy4 / Hy4.1-Flash, Hy3, ERNIE 5.5 / 4.5, Step 3.5 / 3.7, ZAYA, Laguna, Mistral 3 / 4, Bonsai, OpenPangu v2, Spark-X2.5, Nanbeige, Kolibri 1, K2-Horizon, Dots-3, Ergo, MiniCPM-V 4.7 / MiniCPM 5, Ricursive / Ripple, GPT-OSS, and generic MoE/dense) from real safetensors headers with zero RAM overhead during planning:
 
 ```bash
 # 1. Inspect resolved architectural contract
 jang families --model /path/to/checkpoint
 
-# 2. Plan optimal all-component allocation (supports sub-2 bpw, 0.25-bpw v2 rates, MXFP4-INT8, CUDA TP)
+# 2. (Optional) Targeted calibration & GPTQ Hessian capture (up/down/experts/mlp/all)
+jang calibrate /path/to/Qwen4-35B-A3B --mode activations --targets up_down \
+  --capture-hessians --hessians-out ./hessians --stats-out ./stats.safetensors
+
+# 3. Plan optimal all-component allocation (supports sub-2 bpw, 0.25-bpw v2 rates, MXFP4-INT8, CUDA TP)
 jang plan /path/to/Qwen4-35B-A3B --target-bpw 2.3 --out plan.json
 jang plan /path/to/DeepSeek-V4.1-Flash --target-bpw 1.5 --v2-fractional --cuda-tp 2 --out plan_dsv.json
 
-# 3. Stream-convert to 16 KiB-aligned JANGHT (overlapping lookahead Viterbi + LS jt_cs + JANGH + MXFP8)
-jang janght /path/to/Qwen4-35B-A3B --plan plan.json -o /path/to/Qwen4-35B-A3B-JANGHT2.3 --device auto
+# 4. Stream-convert to 16 KiB-aligned JANGHT with optional per-projection & modality/drafter overrides
+jang janght /path/to/Qwen4-35B-A3B --plan plan.json -o /path/to/Qwen4-35B-A3B-JANGHT2.3 \
+  --gate-up-spec jangt:2.0 --down-spec jangh:3 --vision-mode q6 --dflash-mode q4 --device auto
 
-# 4. Or convert to JANGH (H32 odd-cubic + unit-gain) or JANG Affine (MSE-Clip+LS / Mismatch-GPTQ + Mac INT8 NAX prefill opt)
+# 5. Or convert to JANGH (H32 odd-cubic + unit-gain) or JANG Affine (MSE-Clip+LS / Mismatch-GPTQ + Mac INT8 NAX prefill opt)
 jang jangh /path/to/Muse-Glimmer-1.5-30B --bits 2 --hessians ./hessians -o /path/to/Muse-1.5-JANGH2
 jang affine /path/to/Muse-Glimmer-1.5-30B --target-bpw 4.5 \
   --hessians ./hessians --smoothquant-stats stats.safetensors \
-  -o /path/to/Muse-1.5-JANG4.5
+  --dflash-mode q4 -o /path/to/Muse-1.5-JANG4.5
 
-# 5. Verify Apple Silicon Mac INT8 NAX prefill readiness (Stage-1 crest, NAX tile alignment, INT8 vs FP32 parity)
+# 6. Verify Apple Silicon Mac INT8 NAX prefill readiness (Stage-1 crest, NAX tile alignment, INT8 vs FP32 parity)
 jang audit-int8 /path/to/Muse-1.5-JANG4.5
 ```
 
@@ -154,8 +159,8 @@ jang audit-int8 /path/to/Muse-1.5-JANG4.5
   ```bash
   python -m jang_tools.stamp_mtp_proposal_head /path/to/bundle --family qwen3_5
   ```
-- **DFlash / DFlash2 drafters:**
-  Quantize drafters via `jang_tools.dflash.quantize_drafter_q8` or package `dflash2/` cleanly via `jang janght` (preserving Markov `predecessor_codebook` / `successor_codebook` raw BF16).
+- **DFlash / DFlash2 & DFly2 drafters:**
+  Quantize drafters via `jang_tools.dflash.quantize_drafter_q8` or package/pre-quantize `dflash2/` & `dfly2/` cleanly via `--dflash-mode {preserve,q4,q8,strip}` / `--dfly-mode {preserve,q4,q8,strip}` (optionally bundling from `--dflash-path` / `--dfly-path` while keeping Markov `predecessor_codebook` / `successor_codebook` raw BF16).
 - **DSpark drafters:**
   Converted automatically into `dspark/dspark.safetensors` using JANGT + MXFP8 trunk via `jang janght` (or `jang_tools.dsv41.convert_dspark_jang`).
 - **SSD PLE & Engram:**
