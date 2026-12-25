@@ -1559,7 +1559,16 @@ def convert_model_janght(
         elif mode == "mxfp4_i8" and native_meta and native_meta.get("native_format") == "mxfp4" and native_meta.get("scale_key"):
             raw_u8 = _load_raw(src_key).view(torch.uint8).cpu().numpy()
             sc_u8 = _load_raw(native_meta["scale_key"]).view(torch.uint8).cpu().numpy()
-            enc4 = encode_mxfp4_to_int8_direct(raw_u8, sc_u8, group_size=32)
+            # The codec works per row, so stacked experts [E, N, *] go through as [E * N, *]
+            lead = raw_u8.shape[:-1]
+            enc4 = encode_mxfp4_to_int8_direct(
+                raw_u8.reshape(-1, raw_u8.shape[-1]), sc_u8.reshape(-1, sc_u8.shape[-1]), group_size=32
+            )
+            enc4 = {
+                "e2m1_packed": enc4["e2m1_packed"].reshape(*lead, -1),
+                "shifts_packed": enc4["shifts_packed"].reshape(*lead, -1),
+                "row_scale": enc4["row_scale"].reshape(lead),
+            }
             writer.add(base + ".mxfp4_packed", enc4["e2m1_packed"])
             writer.add(base + ".mxfp4_shifts", enc4["shifts_packed"])
             writer.add(base + ".mxfp4_row_scale", enc4["row_scale"])
