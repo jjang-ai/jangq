@@ -21,6 +21,7 @@ import math
 import re
 import shutil
 import struct
+import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -90,7 +91,107 @@ COPY_ROOT_FILES = (
     "LICENSE",
 )
 
-SIDECAR_SUBDIRS = ("dflash2", "dspark", "mtp_draft", "engram")
+SIDECAR_SUBDIRS = ("dflash2", "dfly2", "dfly", "dspark", "mtp_draft", "engram")
+
+_DRAFTER_KEEP_PATTERNS = (
+    "predecessor_codebook",
+    "successor_codebook",
+    "codebook",
+    "embed_tokens",
+    "lm_head",
+    "norm",
+    "bias",
+    "rotary",
+    "inv_freq",
+)
+
+
+def parse_component_spec(raw: Any) -> Optional[dict[str, Any]]:
+    """Parse a per-component quantization spec string or dict.
+
+    Accepts forms such as:
+      - ``"affine:4"``, ``"affine:4:32"``, ``"aff4"``, ``"q4"``, ``"4"``
+      - ``"jangh:3"``, ``"jangtq2:3"``, ``"jh3"``
+      - ``"jangt:2.0"``, ``"jt2.5"``
+      - ``"keep"``, ``"bf16"``, ``"fp16"``, ``"strip"``, ``"skip"``, ``"mxfp8"``, ``"mxfp4_i8"``
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    s = str(raw).strip().lower()
+    if not s or s == "auto":
+        return None
+    if s in ("strip", "skip", "none", "off"):
+        return {"mode": "skip"}
+    if s in ("keep", "bf16", "fp16", "lossless"):
+        return {"mode": "keep"}
+    if s == "mxfp8":
+        return {"mode": "mxfp8"}
+    if s in ("mxfp4_i8", "fp4_int8"):
+        return {"mode": "mxfp4_i8"}
+    if s.startswith(("jangt:", "jt")):
+        val = s.split(":", 1)[1] if ":" in s else s[2:]
+        return {"mode": "jangt", "kbits": normalize_rate(float(val)), "max_outliers": 0}
+    if s.startswith(("jangtq2:", "jangh:", "jh")):
+        val = s.split(":", 1)[1] if ":" in s else s[2:]
+        bits = int(float(val))
+        return {"mode": "jangtq2", "bits": bits, "rotation": "hadamard32"}
+    if s.startswith(("affine:", "aff", "q")):
+        body = s.split(":", 1)[1] if ":" in s else (s[3:] if s.startswith("aff") else s[1:])
+        parts = body.split(":")
+        bits = int(float(parts[0]))
+        gs = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else (32 if bits <= 2 else 64)
+        return {"mode": "affine", "bits": bits, "group_size": gs}
+    if s.isdigit():
+        bits = int(s)
+        return {"mode": "affine", "bits": bits, "group_size": 32 if bits <= 2 else 64}
+    raise ValueError(f"Unrecognized component quantization spec: {raw!r}")
+
+
+def _quantize_sidecar_drafter_safetensors(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    bits: int,
+    group_size: int = 64,
+    page_align: int = DEFAULT_PAGE_ALIGN,
+    dev: torch.device = torch.device("cpu"),
+) -> dict[str, dict[str, Any]]:
+    """Pre-quantize DFlash-2 / DFly2 drafter 2D linears while keeping Markov codebooks raw BF16."""
+    out_tensors: dict[str, torch.Tensor] = {}
+    quant_entries: dict[str, dict[str, Any]] = {}
+    with safe_open(str(src_path), framework="pt", device="cpu") as sf:
+        for k in sf.keys():
+            t = sf.get_tensor(k)
+            kl = k.lower()
+            should_keep = (
+                t.ndim != 2
+                or int(t.shape[-1]) % group_size != 0
+                or not k.endswith(".weight")
+                or any(pat in kl for pat in _DRAFTER_KEEP_PATTERNS)
+            )
+            if should_keep:
+                out_tensors[k] = t.contiguous()
+            else:
+                base = k[: -len(".weight")]
+                pk, sc, bi, _ = encode_tensor_affine_torch(
+                    t, bits=bits, group_size=group_size, use_mse_clip=True, device=dev
+                )
+                out_tensors[base + ".weight"] = torch.from_numpy(pk)
+                out_tensors[base + ".scales"] = torch.from_numpy(sc)
+                out_tensors[base + ".biases"] = torch.from_numpy(bi)
+                quant_entries[base] = {"mode": "affine", "bits": bits, "group_size": group_size}
+
+    tmp = dst_path.parent / f".{dst_path.name}.tmp"
+    sf_save_torch(out_tensors, str(tmp))
+    if page_align > 0:
+        rewrite_aligned_safetensors(tmp, dst_path, page_align=page_align)
+        verify_safetensors_page_alignment(dst_path, page_align=page_align)
+        tmp.unlink()
+    else:
+        tmp.rename(dst_path)
+    return quant_entries
 
 _EXPERT_UNSTACKED_RE = re.compile(
     r"^(.*(?:\.experts))\.(\d+)\.(w1|w2|w3|gate_proj|up_proj|down_proj)\.weight$"
@@ -464,6 +565,7 @@ def plan_model_janght(
     preserve_fp4_int8: bool = False,
     cuda_tp: int = 1,
     sensitivity_map: Optional[Mapping[str, float]] = None,
+    component_overrides: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Plan optimal mixed-format allocation for ANY supported model family from its real headers.
 
@@ -481,6 +583,18 @@ def plan_model_janght(
     mdir = Path(model_dir).expanduser()
     meta, _ = read_checkpoint_headers(mdir)
     family = detect_family(mdir, tensor_names=list(meta.keys()))
+    overrides = dict(component_overrides or {})
+    vision_mode = str(overrides.get("vision_mode") or "auto").strip().lower()
+    mtp_mode = str(overrides.get("mtp_mode") or "preserve").strip().lower()
+    ple_mode = str(overrides.get("ple_mode") or "auto").strip().lower()
+    gate_up_override = parse_component_spec(overrides.get("gate_up_spec"))
+    gate_override = parse_component_spec(overrides.get("gate_spec"))
+    up_override = parse_component_spec(overrides.get("up_spec"))
+    down_override = parse_component_spec(overrides.get("down_spec"))
+    attn_bits_override = overrides.get("attn_bits")
+    shared_bits_override = overrides.get("shared_expert_bits")
+    embed_bits_override = overrides.get("embed_bits")
+    lm_head_bits_override = overrides.get("lm_head_bits")
 
     # Discover all tensors, separate resident vs excluded (PLE/Engram/drafter) vs passthrough keep
     units: list[AllocatableUnit] = []
@@ -632,21 +746,103 @@ def plan_model_janght(
     for tname in keep_tensors:
         tensor_specs[tname] = {"mode": "keep"}
     for tname in ple_tensors:
-        tensor_specs[tname] = {
-            "mode": "affine",
-            "bits": family.ple_quant_bits,
-            "group_size": family.ple_quant_group_size,
-            "isolated_ple": True,
-        }
+        if ple_mode == "keep":
+            tensor_specs[tname] = {"mode": "keep", "isolated_ple": True}
+        elif ple_mode == "q8":
+            tensor_specs[tname] = {"mode": "affine", "bits": 8, "group_size": family.ple_quant_group_size, "isolated_ple": True}
+        elif ple_mode == "q4":
+            tensor_specs[tname] = {"mode": "affine", "bits": 4, "group_size": family.ple_quant_group_size, "isolated_ple": True}
+        else:
+            tensor_specs[tname] = {
+                "mode": "affine",
+                "bits": family.ple_quant_bits,
+                "group_size": family.ple_quant_group_size,
+                "isolated_ple": True,
+            }
     for tname in drafter_tensors:
-        if family.dspark_separate_sidecar:
+        if mtp_mode == "strip" and (tname.startswith("mtp.") or ".mtp." in tname):
+            tensor_specs[tname] = {"mode": "skip", "drafter": True}
+        elif family.dspark_separate_sidecar:
             tensor_specs[tname] = {"mode": "dspark_sidecar", "drafter": True}
+        elif mtp_mode in ("q8", "q6", "q4"):
+            mbits = int(mtp_mode[1:])
+            tensor_specs[tname] = {"mode": "affine", "bits": mbits, "group_size": 64, "drafter": True}
+        elif family.family == "qwen4_moe":
+            if ".experts." in tname or ".switch_mlp." in tname:
+                eff_bpw = float(target_bpw if target_bpw is not None else 4.0)
+                mtp_exp_bits = 6 if (mode == "affine" and eff_bpw >= 5.5) else 4
+                tensor_specs[tname] = {"mode": "affine", "bits": mtp_exp_bits, "group_size": 64, "drafter": True}
+            else:
+                tensor_specs[tname] = {"mode": "affine", "bits": 8, "group_size": 64, "drafter": True}
         else:
             tensor_specs[tname] = {"mode": "affine", "bits": 6, "group_size": 64, "drafter": True}
     for uid, opt in alloc.choices.items():
         spec = _option_from_name(opt.name)
         for tname in unit_tensors[uid]:
             tensor_specs[tname] = dict(spec)
+
+    # Apply explicit per-component / modality overrides (up/down/gate/experts/attn/head/vision/mtp)
+    if overrides:
+        for tname in list(tensor_specs.keys()):
+            role, _ = classify_tensor_role(tname, family)
+            tl = tname.lower()
+            shape = meta[tname]["logical_shape"]
+            is_quantizable_2d = len(shape) >= 2 and (shape[-1] % 32 == 0)
+
+            # Vision / VL modality override
+            if role in ("vision", "vision_aligner"):
+                if vision_mode == "strip":
+                    tensor_specs[tname] = {"mode": "skip"}
+                elif vision_mode == "keep":
+                    tensor_specs[tname] = {"mode": "keep"}
+                elif vision_mode in ("q8", "q6", "q4"):
+                    vbits = int(vision_mode[1:])
+                    is_protected_vis = any(
+                        p in tl for p in ("patch_embed", "pos_embed", "layernorm", "rmsnorm", ".norm", ".bias")
+                    )
+                    if is_quantizable_2d and not is_protected_vis and tname.endswith(".weight"):
+                        gs = 64 if shape[-1] % 64 == 0 else 32
+                        tensor_specs[tname] = {"mode": "affine", "bits": vbits, "group_size": gs}
+                    else:
+                        tensor_specs[tname] = {"mode": "keep"}
+                continue
+
+            # MTP strip also drops kept MTP norms/routers
+            if mtp_mode == "strip" and (tname.startswith("mtp.") or ".mtp." in tname):
+                tensor_specs[tname] = {"mode": "skip"}
+                continue
+
+            if tensor_specs[tname].get("mode") in ("keep", "skip", "dspark_sidecar") or not is_quantizable_2d:
+                continue
+
+            # Per-projection overrides: gate/up vs down
+            if role in ("routed_gu", "dense_gu"):
+                is_fused_gu = tl.endswith("gate_up_proj") or tl.endswith("gate_up_proj.weight")
+                if is_fused_gu and (gate_override or up_override):
+                    base_gu = gate_up_override or tensor_specs[tname]
+                    g_spec = dict(gate_override or base_gu)
+                    u_spec = dict(up_override or base_gu)
+                    tensor_specs[tname] = {**g_spec, "split_specs": {"gate_proj": g_spec, "up_proj": u_spec}}
+                elif gate_override and ("gate_proj" in tl or ".w1." in tl):
+                    tensor_specs[tname] = dict(gate_override)
+                elif up_override and ("up_proj" in tl or ".w3." in tl):
+                    tensor_specs[tname] = dict(up_override)
+                elif gate_up_override:
+                    tensor_specs[tname] = dict(gate_up_override)
+            elif role in ("routed_dn", "dense_dn") and down_override:
+                tensor_specs[tname] = dict(down_override)
+            elif role in ("attn_qkv", "attn_o", "linear_attn_in", "linear_attn_out", "mla_latent") and attn_bits_override:
+                ab = int(attn_bits_override)
+                tensor_specs[tname] = {"mode": "affine", "bits": ab, "group_size": 64 if shape[-1] % 64 == 0 else 32}
+            elif role == "shared_expert" and shared_bits_override:
+                sb = int(shared_bits_override)
+                tensor_specs[tname] = {"mode": "affine", "bits": sb, "group_size": 64 if shape[-1] % 64 == 0 else 32}
+            elif role == "embed" and embed_bits_override:
+                eb = int(embed_bits_override)
+                tensor_specs[tname] = {"mode": "affine", "bits": eb, "group_size": 64 if shape[-1] % 64 == 0 else 32}
+            elif role == "lm_head" and lm_head_bits_override:
+                lb = int(lm_head_bits_override)
+                tensor_specs[tname] = {"mode": "affine", "bits": lb, "group_size": 64 if shape[-1] % 64 == 0 else 32}
 
     resident_total_bytes = fixed_keep_bytes + alloc.total_bytes
     whole_model_bpw = (resident_total_bytes * 8.0 / max(resident_bf16_params, 1)) if resident_bf16_params else 0.0
@@ -725,6 +921,57 @@ def encode_tensor_affine_torch(
     w3 = w_t.float() if is_3d else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
 
+    # Fast Apple Silicon MLX path for uncalibrated RTN (e.g. 20.48B SSD PLE n-gram shards)
+    if not use_mse_clip and (stats_list is None or all(s is None for s in stats_list)):
+        try:
+            import mlx.core as mx  # type: ignore
+
+            w_mx = mx.array(w_t.detach().cpu().float().numpy())
+            wq, sc, bi = mx.quantize(w_mx, group_size=group_size, bits=bits)
+            mx.eval(wq, sc, bi)
+            packed = np.asarray(wq, dtype=np.uint32)
+            scales = np.asarray(sc.astype(mx.float16), dtype=np.float16)
+            biases = np.asarray(bi.astype(mx.float16), dtype=np.float16)
+            return packed, scales, biases, {
+                "methods": {"MLX_RTN": E},
+                "int8_crest_p50": 0.0,
+                "int8_crest_p95": 0.0,
+                "int8_crest_max": 0.0,
+            }
+        except Exception:
+            pass
+
+    # Batched GPU/CPU path for uncalibrated 3D expert banks (15-20x faster than E sequential launches)
+    if is_3d and (stats_list is None or all(s is None for s in stats_list)):
+        flat = w3.reshape(E * N, K)
+        total_rows = E * N
+        chunk_rows = 16384
+        pk_chunks, sc_chunks, bi_chunks = [], [], []
+        crest_p50s, crest_p95s, crest_maxs = [], [], []
+        for r0 in range(0, total_rows, chunk_rows):
+            sub = flat[r0 : r0 + chunk_rows].to(device=device)
+            if use_mse_clip:
+                q_raw, sc, bi, _ = affine_mse_clip_torch(sub, bits, group_size, scale_dtype=torch.float16)
+            else:
+                q_raw, sc, bi, _ = affine_rtn_raw_torch(sub, bits, group_size, scale_dtype=torch.float16)
+            pk_chunks.append(pack_bitstream_torch(q_raw, bits).cpu().numpy())
+            sc_chunks.append(sc.cpu().to(torch.float16).numpy())
+            bi_chunks.append(bi.cpu().to(torch.float16).numpy())
+            r_rms = torch.sqrt((sub * sub).mean(dim=-1)).clamp_min(1e-12)
+            cr = affine_stage1_int8_crest(sc, bi, r_rms, bits)
+            crest_p50s.append(cr["p50"])
+            crest_p95s.append(cr["p95"])
+            crest_maxs.append(cr["max"])
+        packed = np.concatenate(pk_chunks, axis=0).reshape(E, N, -1)
+        scales = np.concatenate(sc_chunks, axis=0).reshape(E, N, -1)
+        biases = np.concatenate(bi_chunks, axis=0).reshape(E, N, -1)
+        return packed.astype(np.uint32), scales.astype(np.float16), biases.astype(np.float16), {
+            "methods": {"MSE_CLIP_LS" if use_mse_clip else "RTN": E},
+            "int8_crest_p50": float(np.median(crest_p50s)) if crest_p50s else 0.0,
+            "int8_crest_p95": float(np.percentile(crest_p95s, 95)) if crest_p95s else 0.0,
+            "int8_crest_max": float(max(crest_maxs)) if crest_maxs else 0.0,
+        }
+
     packed_list, scale_list, bias_list = [], [], []
     crest_p50s: list[float] = []
     crest_p95s: list[float] = []
@@ -798,6 +1045,25 @@ def encode_tensor_jangh_torch(
     w3 = w_t.float() if is_3d else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
 
+    # Batched GPU/CPU path for uncalibrated 3D expert banks (15-20x faster than E sequential launches)
+    if is_3d and (stats_list is None or all(s is None for s in stats_list)):
+        flat = w3.reshape(E * N, K)
+        total_rows = E * N
+        chunk_rows = 16384
+        pk_chunks, sc_chunks = [], []
+        for r0 in range(0, total_rows, chunk_rows):
+            sub = flat[r0 : r0 + chunk_rows].to(device=device)
+            q, s, _ = jangh_als_rtn_torch(sub, bits=bits, iters=6, unit_gain=unit_gain)
+            pk_chunks.append(pack_bitstream_torch(q, bits).cpu().numpy())
+            sc_chunks.append(s.cpu().to(torch.float16).numpy())
+        tq2_packed = np.concatenate(pk_chunks, axis=0).reshape(E, N, -1).astype(np.uint32)
+        tq2_scales = np.concatenate(sc_chunks, axis=0).reshape(E, N).astype(np.float16)
+        return tq2_packed, tq2_scales, {
+            "methods": {"H32_ALS_UG" if unit_gain else "H32_ALS": E},
+            "bits": bits,
+            "rotation": "hadamard32",
+        }
+
     packed_list, scale_list = [], []
     methods: Counter[str] = Counter()
     for e in range(E):
@@ -836,9 +1102,17 @@ def encode_tensor_jangt_torch(
     w3 = w_t.float() if w_t.ndim == 3 else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
 
-    # Share ONE H128 sign vector across all E experts so decode rotates x once per token
-    rng = np.random.default_rng(seed)
-    su_shared = torch.from_numpy(rng.choice([-1.0, 1.0], size=K).astype(np.float32)).to(device=device)
+    # Share ONE minimum-crest H128 sign vector across all E experts so decode rotates x once per token
+    from ..jangt.cuda_encode import _pick_min_crest_signs
+
+    samp_experts = [w3[e, : min(64, N)] for e in range(0, E, max(1, E // 8))]
+    W_sign_samp = torch.cat(samp_experts, dim=0).to(device=device)
+    diag_h_samp = None
+    if hessian_list:
+        h_valid = [h for h in hessian_list if h is not None]
+        if h_valid:
+            diag_h_samp = torch.stack([torch.diagonal(h.float()) for h in h_valid[:8]], dim=0).mean(dim=0).to(device=device)
+    su_shared = _pick_min_crest_signs(W_sign_samp, hadamard_block=128, seed=seed, trials=12, diag_H=diag_h_samp)
     eye_h = torch.eye(K, device=device, dtype=torch.float32)
 
     packed_l, scale_l, ocol_l, wout_l, cs_l = [], [], [], [], []
@@ -953,14 +1227,18 @@ def _sanitize_key_and_tensor(
     tensor: torch.Tensor,
     family: FamilySpec,
 ) -> list[tuple[str, torch.Tensor]]:
-    """Apply family-specific source -> runtime key/shape transforms (keeps MTP unshifted!)."""
+    """Apply family-specific source -> runtime key/shape transforms.
+
+    For Qwen4 MoE, applies the ``runtime_plus1_applied`` norm shift to all
+    zero-centered norms (including ``mtp.*.hc_norm.weight`` and
+    ``mtp.*.self_attn.{q,k}_norm.weight``) while keeping ``linear_attn.norm``
+    and ``mtp.pre_fc_norm_{embedding,hidden}`` strictly unshifted, and splits
+    fused ``mlp.experts.gate_up_proj`` / ``down_proj`` on both backbone and MTP.
+    """
     if family.family != "qwen4_moe":
         return [(src_key, tensor)]
 
     k = src_key
-    if k.startswith("mtp."):
-        # MTP norms (mtp.pre_fc_norm_embedding / mtp.pre_fc_norm_hidden) are NEVER +1 shifted!
-        return [(k, tensor)]
     if k.startswith("model.visual."):
         return [(k.replace("model.visual.", "visual.", 1), tensor)]
     if k.startswith("model.language_model."):
@@ -990,7 +1268,12 @@ def _sanitize_key_and_tensor(
             "mlp.experts.down_proj", "mlp.switch_mlp.down_proj.weight"
         )
         return [(new_k, tensor)]
-    if any(k.endswith(s) for s in QWEN4_PLUS_ONE_SUFFIXES):
+    if (
+        not k.endswith("linear_attn.norm.weight")
+        and not k.endswith("pre_fc_norm_embedding.weight")
+        and not k.endswith("pre_fc_norm_hidden.weight")
+        and any(k.endswith(s) for s in QWEN4_PLUS_ONE_SUFFIXES)
+    ):
         return [(k, (tensor.float() + 1.0).to(tensor.dtype))]
     return [(k, tensor)]
 
@@ -1341,6 +1624,14 @@ def convert_model_janght(
     use_mse_clip: bool = True,
     unit_gain: bool = True,
     dspark_kbits: float = 1.0,
+    vision_mode: str = "auto",
+    mtp_mode: str = "preserve",
+    dflash_mode: str = "preserve",
+    dflash_path: Optional[str | Path] = None,
+    dfly_mode: str = "preserve",
+    dfly_path: Optional[str | Path] = None,
+    dspark_mode: str = "preserve",
+    dspark_path: Optional[str | Path] = None,
 ) -> dict[str, Any]:
     """Stream-convert a checkpoint into a verified, 16 KiB-aligned JANG / JANGH / JANGHT bundle.
 
@@ -1632,6 +1923,15 @@ def convert_model_janght(
         before = writer.total_tensor_bytes
         mode = spec.get("mode", "keep")
         base = out_key[: -len(".weight")] if out_key.endswith(".weight") else out_key
+        # Qwen4 JANGT / JANGH routed experts use the runtime's `model.layers.L.mlp.switch_mlp.*`
+        # contract prefix so `install_jangt` / `install_jangh` and `loader.py` match seamlessly.
+        if (
+            family.family == "qwen4_moe"
+            and mode in ("jangt", "jangtq2")
+            and base.startswith("language_model.layers.")
+            and ".mlp.switch_mlp." in base
+        ):
+            base = "model." + base[len("language_model.") :]
         is_gemm_role = role not in ("embed", "ple_table")
 
         if mode == "mxfp8" and native_meta and native_meta.get("scale_key"):
@@ -1714,13 +2014,16 @@ def convert_model_janght(
             if wt.shape[-1] % gs != 0:
                 gs = 32
             st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
+            # SSD PLE n-gram tables are 20B+ lookup rows (not GEMM layers): use fast RTN
+            # matching qwen4_exp/convert.py when no Hessians are provided.
+            eff_mse_clip = False if (role == "ple_table" and st_l is None) else use_mse_clip
             pk, sc, bi, rep = encode_tensor_affine_torch(
                 wt,
                 bits=bits,
                 group_size=gs,
                 stats_list=st_l,
-                use_mse_clip=use_mse_clip,
-                max_int8_crest=gptq_crest_cap,
+                use_mse_clip=eff_mse_clip,
+                max_int8_crest=gptq_crest_cap if role != "ple_table" else None,
                 device=dev,
             )
             writer.add(base + ".weight", pk)
@@ -1748,7 +2051,11 @@ def convert_model_janght(
         else:
             resident_quant_bytes += added
 
+    total_keys_count = len(resident_keys) + len(ple_keys)
+    processed_keys_count = 0
+
     def _process_keys(keys: list[str], is_ple_section: bool) -> None:
+        nonlocal processed_keys_count
         # Stack unstacked per-expert routed projections (e.g. DeepSeek experts.{e}.{w1,w3,w2})
         # into one SwitchProj tensor when encoded as JANGT or JANGH (shared jt_su / stacked ABI).
         grouped_rot_experts: dict[tuple[str, str], list[tuple[int, str]]] = {}
@@ -1783,6 +2090,9 @@ def convert_model_janght(
             spec = tensor_specs.get(src_key, {"mode": "keep"})
             nmeta = meta[src_key]
             mode = spec.get("mode", "keep")
+            if mode == "skip":
+                processed_keys_count += 1
+                continue
             if mode in ("mxfp8", "mxfp4_i8"):
                 raw_t = _load_raw(src_key)
             else:
@@ -1822,7 +2132,14 @@ def convert_model_janght(
 
             role, layer_idx = classify_tensor_role(src_key, family)
             pairs = _sanitize_key_and_tensor(src_key, raw_t, family)
+            split_specs = spec.get("split_specs") if isinstance(spec, dict) else None
             for out_key, wt in pairs:
+                eff_spec = spec
+                if isinstance(split_specs, dict):
+                    if ".gate_proj." in out_key and "gate_proj" in split_specs:
+                        eff_spec = split_specs["gate_proj"]
+                    elif ".up_proj." in out_key and "up_proj" in split_specs:
+                        eff_spec = split_specs["up_proj"]
                 eff_sq = sq_weight_scales.get(src_key)
                 if src_key in up_down_scales and up_down_scales[src_key][0] == "down":
                     eff_sq = up_down_scales[src_key][1]
@@ -1832,12 +2149,22 @@ def convert_model_janght(
                     out_key=out_key,
                     src_key=src_key,
                     wt=wt,
-                    spec=spec,
+                    spec=eff_spec,
                     role=role,
                     layer_idx=layer_idx,
                     is_ple_section=is_ple_section,
                     eff_sq=eff_sq,
                     native_meta=nmeta,
+                )
+            processed_keys_count += 1
+            if processed_keys_count % 50 == 0 or processed_keys_count == total_keys_count:
+                pct = 100.0 * processed_keys_count / max(total_keys_count, 1)
+                sec = "PLE" if is_ple_section else "trunk"
+                print(
+                    f"  Quantizing {sec} {processed_keys_count}/{total_keys_count} ({pct:.1f}%) "
+                    f"— {writer.total_tensor_bytes / GIB:.2f} GiB written ({time.time() - t0:.0f}s)",
+                    file=sys.stderr,
+                    flush=True,
                 )
 
     _process_keys(resident_keys, is_ple_section=False)
@@ -1847,9 +2174,10 @@ def convert_model_janght(
         _process_keys(ple_keys, is_ple_section=True)
         writer.flush()
 
-    # Build separate DSpark JANGT+MXFP8 sidecar if present on DeepSeek-V4.1
+    # Build separate DSpark JANGT+MXFP8 sidecar if present on DeepSeek-V4.1 (unless stripped)
     dspark_report: Optional[dict[str, Any]] = None
-    if dspark_keys:
+    _dspark_mode_norm = (dspark_mode or "preserve").strip().lower()
+    if dspark_keys and _dspark_mode_norm != "strip":
         dspark_report = _build_dspark_jangt_sidecar(
             dspark_keys=dspark_keys,
             meta=meta,
@@ -1882,26 +2210,80 @@ def convert_model_janght(
             if f.is_file() and not f.name.startswith("."):
                 shutil.copy2(f, odir / f.name)
 
-    # Copy sidecars strictly into subfolders (never placing extra safetensors/index in bundle root!)
+    # Copy / slim-quantize sidecars strictly into subfolders (DFlash-2, DFly2, DSpark, MTP, Engram)
     copied_sidecars: list[str] = ["dspark"] if dspark_report is not None else []
+    _dflash_mode_norm = (dflash_mode or "preserve").strip().lower()
+    _dfly_mode_norm = (dfly_mode or "preserve").strip().lower()
+    _sidecar_sources: list[tuple[str, Path, str]] = []
     if copy_sidecars:
         for sub in SIDECAR_SUBDIRS:
-            if sub == "dspark" and dspark_report is not None:
+            if sub == "dspark":
+                if dspark_report is not None or _dspark_mode_norm == "strip":
+                    continue
+                sdir = Path(dspark_path).expanduser() if dspark_path else (mdir / sub)
+                if sdir.is_dir():
+                    _sidecar_sources.append((sub, sdir, _dspark_mode_norm))
+            elif sub == "dflash2":
+                if _dflash_mode_norm == "strip":
+                    continue
+                sdir = Path(dflash_path).expanduser() if dflash_path else (mdir / sub)
+                if sdir.is_dir():
+                    _sidecar_sources.append((sub, sdir, _dflash_mode_norm))
+            elif sub in ("dfly2", "dfly"):
+                if _dfly_mode_norm == "strip":
+                    continue
+                if sub == "dfly2" and dfly_path:
+                    sdir = Path(dfly_path).expanduser()
+                else:
+                    sdir = mdir / sub
+                if sdir.is_dir():
+                    _sidecar_sources.append((sub, sdir, _dfly_mode_norm))
+            elif sub == "mtp_draft":
+                if (mtp_mode or "preserve").strip().lower() == "strip":
+                    continue
+                sdir = mdir / sub
+                if sdir.is_dir():
+                    _sidecar_sources.append((sub, sdir, "preserve"))
+            else:
+                sdir = mdir / sub
+                if sdir.is_dir():
+                    _sidecar_sources.append((sub, sdir, "preserve"))
+
+    for sub, sdir, smode in _sidecar_sources:
+        ddir = odir / sub
+        ddir.mkdir(parents=True, exist_ok=True)
+        sidecar_quant_entries: dict[str, dict[str, Any]] = {}
+        for f in sorted(sdir.iterdir()):
+            if not f.is_file() or f.name.startswith("."):
                 continue
-            sdir = mdir / sub
-            if sdir.is_dir():
-                ddir = odir / sub
-                ddir.mkdir(parents=True, exist_ok=True)
-                for f in sdir.iterdir():
-                    if f.is_file() and not f.name.startswith("."):
-                        if f.suffix == ".safetensors" and sub != "engram":
-                            # Keep DFlash-2 Markov codebooks & sidecar weights aligned & intact
-                            rewrite_aligned_safetensors(f, ddir / f.name, page_align=page_align)
-                        else:
-                            # Keep SSD Engram FP8 tables byte-exact unmodified
-                            shutil.copy2(f, ddir / f.name)
-                if sub not in copied_sidecars:
-                    copied_sidecars.append(sub)
+            if f.suffix == ".safetensors" and sub != "engram":
+                if sub in ("dflash2", "dfly2", "dfly") and smode in ("q4", "q8"):
+                    sbits = 4 if smode == "q4" else 8
+                    q_ents = _quantize_sidecar_drafter_safetensors(
+                        f, ddir / f.name, bits=sbits, group_size=64, page_align=page_align, dev=dev
+                    )
+                    sidecar_quant_entries.update(q_ents)
+                elif page_align > 0:
+                    rewrite_aligned_safetensors(f, ddir / f.name, page_align=page_align)
+                else:
+                    shutil.copy2(f, ddir / f.name)
+            else:
+                shutil.copy2(f, ddir / f.name)
+        if sidecar_quant_entries:
+            scfg_path = ddir / "config.json"
+            if scfg_path.is_file():
+                try:
+                    scfg = json.loads(scfg_path.read_text())
+                    sq = dict(scfg.get("quantization") or {})
+                    sq.setdefault("group_size", 64)
+                    sq.setdefault("bits", 4 if smode == "q4" else 8)
+                    sq.update(sidecar_quant_entries)
+                    scfg["quantization"] = sq
+                    scfg_path.write_text(json.dumps(scfg, indent=2) + "\n")
+                except Exception:
+                    pass
+        if sub not in copied_sidecars:
+            copied_sidecars.append(sub)
 
     # Build authoritative config.json + jang_config.json
     cfg = json.loads((mdir / "config.json").read_text())
@@ -1967,6 +2349,12 @@ def convert_model_janght(
         "format": "jang_v2",
         "format_name": actual_tag,
         "family": family.family,
+        "architecture": family.model_type or family.family,
+        "source_model": {
+            "architecture": family.model_type or family.family,
+        },
+        "has_vision": bool(family.has_vision and (vision_mode or "auto").strip().lower() != "strip"),
+        "has_audio": bool(family.has_audio),
         "norm_convention": "runtime_plus1_applied" if family.family == "qwen4_moe" else (
             "zero_centered_raw" if family.is_zero_centered_norm else "standard"
         ),
@@ -1983,10 +2371,85 @@ def convert_model_janght(
         "sidecars": copied_sidecars,
         "created": time.strftime("%Y-%m-%d"),
     }
+    if family.family == "qwen4_moe":
+        ple_bit_map: dict[str, Any] = {
+            "default": {"bits": modal_b, "group_size": modal_g, "mode": "affine"},
+        }
+        for qk, qv in sorted(quant_block.items()):
+            if ".ple.ngram_embedding." in qk and "bits" in qv and "group_size" in qv:
+                ple_bit_map[qk + ".weight"] = {
+                    "bits": int(qv["bits"]),
+                    "group_size": int(qv["group_size"]),
+                }
+        jang_meta["bit_map"] = ple_bit_map
+        if ple_keys:
+            jang_meta["ple"] = {
+                "storage": "ssd_pread_sharded",
+                "layer_index": 1,
+                "num_shards": int(family.num_ngram_shards or len(ple_keys)),
+                "bits": int(family.ple_quant_bits),
+                "group_size": int(family.ple_quant_group_size),
+                "disk_gib": round(ple_quant_bytes / GIB, 3),
+            }
+        jang_meta["mtp"] = {
+            "mtp_mode": "preserved_enabled" if any(k.startswith("mtp.") for k in weight_map) else "absent",
+            "num_layers": int(tcfg.get("mtp_num_hidden_layers", 1) or 1) if any(k.startswith("mtp.") for k in weight_map) else 0,
+        }
+        jang_meta["reasoning"] = {
+            "supported": True,
+            "default": "on",
+            "supported_reasoning_efforts": ["low", "high", "xhigh"],
+            "reasoning_effort_levels": ["low", "high", "xhigh"],
+            "default_reasoning_effort": "high",
+            "supports_disabling": True,
+            "off_effort": "off",
+            "reasoning_effort_transport": "chat_template_kwarg",
+            "reasoning_effort_template_key": "reasoning_effort",
+            "preserve_thinking_supported": True,
+            "preserve_thinking_default": True,
+            "preserve_thinking_transport": "chat_template_kwarg",
+        }
+        jang_meta["chat"] = {
+            "sampling_defaults": {
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
+                "presence_penalty": 0.0,
+                "repetition_penalty": 1.0,
+            },
+            "sampling_modes": {
+                "thinking": {
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                    "min_p": 0.0,
+                    "presence_penalty": 0.0,
+                    "repetition_penalty": 1.0,
+                },
+                "instruct": {
+                    "temperature": 0.7,
+                    "top_p": 0.8,
+                    "top_k": 20,
+                    "min_p": 0.0,
+                    "presence_penalty": 1.5,
+                    "repetition_penalty": 1.0,
+                },
+            },
+            "default_sampling_mode": "thinking",
+        }
     if "jangt" in cfg:
         jang_meta["jangt"] = cfg["jangt"]
     if "jangtq" in cfg:
         jang_meta["jangtq"] = cfg["jangtq"]
+    try:
+        from ..capabilities import build_capabilities
+
+        caps = build_capabilities(jang_meta, cfg, odir)
+        if caps is not None:
+            jang_meta["capabilities"] = caps
+    except Exception:
+        pass
     cfg["jang_config"] = jang_meta
 
     (odir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")

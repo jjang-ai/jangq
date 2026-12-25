@@ -47,13 +47,23 @@ def source_candidates(name: str):
     if ".switch_mlp.gate_proj" in name or ".switch_mlp.up_proj" in name:
         base = name.replace(".switch_mlp.gate_proj", ".experts.gate_up_proj")
         base = base.replace(".switch_mlp.up_proj", ".experts.gate_up_proj")
-        for p in ("model.language_model.", "model.", ""):
-            cands.append((p + base.replace("language_model.", "", 1) if p else base, -1))
+        stripped = base
+        for _pref in ("model.language_model.", "language_model.", "model."):
+            if stripped.startswith(_pref):
+                stripped = stripped[len(_pref) :]
+                break
+        for p in ("model.language_model.", "language_model.", "model.", ""):
+            cands.append((p + stripped, -1))
         cands.append((base, -1))
     elif ".switch_mlp.down_proj" in name:
         base = name.replace(".switch_mlp.down_proj", ".experts.down_proj")
-        for p in ("model.language_model.", "model.", ""):
-            cands.append((p + base.replace("language_model.", "", 1) if p else base, -1))
+        stripped = base
+        for _pref in ("model.language_model.", "language_model.", "model."):
+            if stripped.startswith(_pref):
+                stripped = stripped[len(_pref) :]
+                break
+        for p in ("model.language_model.", "language_model.", "model.", ""):
+            cands.append((p + stripped, -1))
         cands.append((base, -1))
     else:
         w = name + ".weight"

@@ -77,10 +77,24 @@ _MODEL_TYPE_TO_FAMILY_CLASS: dict[str, str] = {
     "mistral": "dense_llm",
     "qwen2": "dense_llm",
     "qwen3": "dense_llm",
+    "qwen3_5": "dense_llm",
+    "qwen3_6": "dense_llm",
+    "qwen3_8": "dense_llm",
     "gemma": "dense_llm",
     "gemma2": "dense_llm",
     "gemma3": "dense_llm",
     "gemma4": "dense_llm",
+    "gemma4_unified": "dense_llm",
+    "muse_glimmer": "dense_llm",
+    "spark2_5": "dense_llm",
+    "spark25": "dense_llm",
+    "nanbeige": "dense_llm",
+    "kolibri1": "dense_llm",
+    "k2_horizon": "dense_llm",
+    "dots3": "dense_llm",
+    "dots3_note": "dense_llm",
+    "ergo": "dense_llm",
+    "minicpm5": "dense_llm",
     "phi": "dense_llm",
     "phi3": "dense_llm",
     "phi4": "dense_llm",
@@ -92,23 +106,65 @@ _MODEL_TYPE_TO_FAMILY_CLASS: dict[str, str] = {
 
     # Standard MoE LLMs (< 512 experts)
     "qwen2_moe": "moe_standard",
+    "qwen3_moe": "moe_standard",
     "mixtral": "moe_standard",
+    "hy_v3": "moe_standard",
+    "hy_v4_flash": "moe_standard",
+    "lyber_hy4": "moe_standard",
+    "hy4": "moe_standard",
+    "inkling2": "moe_standard",
+    "inkling2_mini": "moe_standard",
+    "mimo_v2": "moe_standard",
+    "mimo_v2_flash": "moe_standard",
+    "mimo_v2_6": "moe_standard",
+    "mimo_v2_omni": "moe_standard",
+    "ernie5_5": "moe_standard",
+    "ernie5_5_moe": "moe_standard",
+    "ernie4_5_moe": "moe_standard",
+    "laguna": "moe_standard",
+    "step3p5": "moe_standard",
+    "step3p7": "moe_standard",
 
     # MoE with hybrid SSM / linear attention
-    "qwen3_5_moe": "moe_hybrid_ssm",     # Qwen 3.6 (256 experts + gated_deltanet)
+    "qwen3_5_moe": "moe_hybrid_ssm",     # Qwen 3.5/3.6 (256 experts + gated_deltanet)
+    "qwen3_6_moe": "moe_hybrid_ssm",
+    "qwen3_8_moe": "moe_hybrid_ssm",
+    "qwen3_next": "moe_hybrid_ssm",
+    "qwen4_moe": "moe_hybrid_ssm",
+    "qwen4_exp": "moe_hybrid_ssm",
+    "bailing_hybrid": "moe_hybrid_ssm",
+    "bailing_moe_v2_5": "moe_hybrid_ssm",
+    "bailing_moe_v3": "moe_hybrid_ssm",
+    "bailing_moe_v3_vl": "moe_hybrid_ssm",
+    "ling3": "moe_hybrid_ssm",
+    "lfm2": "moe_hybrid_ssm",
+    "lfm2_moe": "moe_hybrid_ssm",
+    "falcon_h1": "moe_hybrid_ssm",
+    "zaya": "moe_hybrid_ssm",
+    "zaya1_vl": "moe_hybrid_ssm",
 
     # MoE with MLA (Multi-head Latent Attention)
     "deepseek_v2": "moe_mla",
     "deepseek_v3": "moe_mla",
     "deepseek_v32": "moe_mla",
+    "deepseek_v4": "moe_mla",
+    "deepseek_v41": "moe_mla",
+    "deepseek_v4_1": "moe_mla",
+    "glm5_next": "moe_mla",
+    "mistral3": "moe_mla",
     "mistral4": "moe_mla",
 
     # 512+ expert MoE (needs special handling)
     "minimax_m2": "moe_large_expert",
+    "minimax_m3": "moe_large_expert",
+    "minimax_m3_vl": "moe_large_expert",
     "glm_moe_dsa": "moe_large_expert",
 
     # MoE + Mamba hybrid (MTP layers)
     "nemotron_h": "hybrid_ssm_mtp",
+    "nemotron_omni": "hybrid_ssm_mtp",
+    "nemotron_bolt": "hybrid_ssm_mtp",
+    "nemotron_bolt_vl": "hybrid_ssm_mtp",
 
     # VL — image
     "qwen2_vl": "vl_image",
@@ -124,7 +180,7 @@ _MODEL_TYPE_TO_FAMILY_CLASS: dict[str, str] = {
 }
 
 
-# Known architectures where we force bfloat16 per JANG contract.
+# Known architectures that require bfloat16 non-quantized weights (float16 overflows on large MoE/MLA).
 _BF16_REQUIRED = {"minimax_m2", "glm_moe_dsa"}
 
 # Models with gated HF access (require token acceptance).
@@ -186,7 +242,7 @@ _DEFAULT_PROFILE_BY_CLASS: dict[str, str] = {
     "moe_standard": "JANG_4K",
     "moe_hybrid_ssm": "JANG_4K",
     "moe_mla": "JANG_4K",
-    "moe_large_expert": "JANG_2L",     # proven-coherent per memory
+    "moe_large_expert": "JANG_2L",     # proven-coherent low-bit default for large MoE
     "hybrid_ssm_mtp": "JANG_4K",
     "vl_image": "JANG_4K",
     "vl_video": "JANG_4K",
@@ -405,10 +461,18 @@ def detect(model_path: Path) -> dict[str, Any]:
 
     family_class = _classify_family(model_type, expert_count, is_vl, is_video_vl)
     param_b = _estimate_params_billion(cfg)
+    pipeline_family = None
+    try:
+        from .pipeline.families import detect_family
+
+        pipeline_family = detect_family(model_path).family
+    except Exception:
+        pass
 
     return {
         "model_type": model_type,
         "family_class": family_class,
+        "pipeline_family": pipeline_family,
         "param_count_billions": param_b,
         "expert_count": expert_count,
         "is_moe": _is_moe(cfg),
@@ -472,6 +536,17 @@ def recommend(model_path: Path) -> dict[str, Any]:
 
     alternatives: list[dict] = []
     alternatives.extend(family_alts)
+    if detected.get("is_moe") or expert_count > 1:
+        alternatives.append({
+            "family": "janght",
+            "profile": "JANGHT2.3",
+            "use_when": "You want maximum MoE compression (~2.3 bpw mixed trellis + Hadamard) with protected attention/router and Mac INT8 NAX prefill.",
+        })
+    alternatives.append({
+        "family": "jangh",
+        "profile": "JANGH3",
+        "use_when": "You want Hadamard-32 odd-cubic 3-bit codebook quantization (outperforms 3-bit affine at lower RAM).",
+    })
     for alt in profile_alts:
         alternatives.append({
             "family": "jang",
