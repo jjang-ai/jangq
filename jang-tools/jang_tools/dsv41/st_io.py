@@ -27,6 +27,9 @@ _NP_STORAGE = {
     "F8_E8M0": np.uint8,
     "I8": np.uint8,
     "U8": np.uint8,
+    "U16": np.uint16,
+    "U32": np.uint32,
+    "U64": np.uint64,
     "BF16": np.uint16,
     "F16": np.float16,
     "F32": np.float32,
@@ -94,7 +97,8 @@ class Shards:
             view = memoryview(buf)
             done = 0
             while done < m.nbytes:
-                got = os.preadv(fd, [view[done:]], m.offset + done)
+                chunk = min(m.nbytes - done, 1 << 30)
+                got = os.preadv(fd, [view[done : done + chunk]], m.offset + done)
                 if got <= 0:
                     raise IOError(f"short read for {name}")
                 done += got

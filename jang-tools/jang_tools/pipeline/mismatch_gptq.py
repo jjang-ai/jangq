@@ -225,12 +225,33 @@ def affine_mse_clip_torch(
 
 
 @torch.no_grad()
+def blend_variance_scale_torch(
+    ww: torch.Tensor,
+    wc: torch.Tensor,
+    qq: torch.Tensor,
+    gamma: float = 0.5,
+) -> torch.Tensor:
+    """Exact H-metric scale factor blending MSE-optimal (``wc/qq``) and exact variance-preserving (``sqrt(ww/qq)``).
+
+    Fixes the ``1 / cos^2(theta)`` variance overshoot of ``ww / wq`` at 1-2 bits:
+    ``s_var = sqrt(ww / qq)`` achieves exact ``||s_var * q||_H^2 == ||w||_H^2`` (1.000x output variance).
+    """
+    qq_s = qq.clamp_min(1e-20)
+    s_mse = torch.where(qq > 1e-20, wc / qq_s, torch.ones_like(qq)).clamp(0.5, 2.0)
+    s_var = torch.where((qq > 1e-20) & (ww > 0.0), torch.sqrt((ww / qq_s).clamp_min(1e-20)), s_mse).clamp(0.5, 2.0)
+    g = float(max(0.0, min(1.0, gamma)))
+    f = (1.0 - g) * s_mse + g * s_var
+    return torch.where(torch.isfinite(f), f, torch.ones_like(f)).clamp(0.5, 2.0)
+
+
+@torch.no_grad()
 def jangh_als_rtn_torch(
     W: torch.Tensor,
     bits: int = 2,
     *,
     iters: int = 6,
     unit_gain: bool = True,
+    scale_gamma: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fast bucketized H32 odd-cubic ALS quantization returning ``(q_u8, scales_f32, unit_gain_f32)``."""
     cb = torch.from_numpy(odd_cubic_codebook(bits)).to(device=W.device, dtype=torch.float32)
@@ -248,9 +269,9 @@ def jangh_als_rtn_torch(
     if unit_gain:
         dq = cb[q.long()] * s_1d.unsqueeze(-1)
         ww = (wr * wr).sum(dim=-1)
-        wq = (wr * dq).sum(dim=-1).clamp_min(1e-20)
-        ug = torch.where(wq > 1e-20, ww / wq, torch.ones_like(ww)).clamp(0.5, 2.0)
-        ug = torch.where(torch.isfinite(ug), ug, torch.ones_like(ug))
+        wc = (wr * dq).sum(dim=-1)
+        qq = (dq * dq).sum(dim=-1)
+        ug = blend_variance_scale_torch(ww, wc, qq, gamma=scale_gamma)
     else:
         ug = torch.ones_like(s_1d)
     return q, s_1d * ug, ug
@@ -744,8 +765,9 @@ def _jangh_actorder_gptq_core(
     inv_perm: torch.Tensor,
     cb: torch.Tensor,
     block_size: int,
+    two_pass: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Act-order JANGH GPTQ in H32-rotated basis, returning ``(Q_nat_u8, scales_f32)``."""
+    """2-pass H-scale-reinitialized act-order JANGH GPTQ in H32-rotated basis, returning ``(Q_nat_u8, scales_f32)``."""
     device = Wr_target.device
     N, K = Wr_target.shape
     Wp = Wr_target[:, perm]
@@ -760,36 +782,48 @@ def _jangh_actorder_gptq_core(
         den = (c0 * c0).sum(dim=-1, keepdim=True).clamp_min(1e-20)
         s_init = (num / den).clamp_min(1e-12)
     s_init = s_init.squeeze(-1)
-    inv_s = 1.0 / s_init
 
-    Wc = Wp.clone()
-    Q_p = torch.empty((N, K), device=device, dtype=torch.uint8)
-    for b0 in range(0, K, block_size):
-        b1 = min(b0 + block_size, K)
-        bw = b1 - b0
-        Wb = Wc[:, b0:b1].clone()
-        Ub = U[b0:b1, b0:b1]
-        inv_u = (1.0 / Ub.diagonal().clamp_min(1e-12)).tolist()
-        Eb = torch.empty((N, bw), device=device, dtype=torch.float32)
-        for j in range(bw):
-            w_col = Wb[:, j]
-            q_col = torch.bucketize(w_col * inv_s, bnd)
-            dq_col = cb[q_col] * s_init
-            Q_p[:, b0 + j] = q_col.to(torch.uint8)
-            err_col = (w_col - dq_col) * inv_u[j]
-            Eb[:, j] = err_col
-            if j + 1 < bw:
-                Wb[:, j + 1 :].addr_(err_col, Ub[j, j + 1 :], alpha=-1.0)
-        if b1 < K:
-            Wc[:, b1:].addmm_(Eb, U[b0:b1, b1:], alpha=-1.0)
+    def _run_pass(s_vec: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        inv_s = 1.0 / s_vec.clamp_min(1e-12)
+        Wc = Wp.clone()
+        Q_p = torch.empty((N, K), device=device, dtype=torch.uint8)
+        for b0 in range(0, K, block_size):
+            b1 = min(b0 + block_size, K)
+            bw = b1 - b0
+            Wb = Wc[:, b0:b1].clone()
+            Ub = U[b0:b1, b0:b1]
+            inv_u = (1.0 / Ub.diagonal().clamp_min(1e-12)).tolist()
+            Eb = torch.empty((N, bw), device=device, dtype=torch.float32)
+            for j in range(bw):
+                w_col = Wb[:, j]
+                q_col = torch.bucketize(w_col * inv_s, bnd)
+                dq_col = cb[q_col] * s_vec
+                Q_p[:, b0 + j] = q_col.to(torch.uint8)
+                err_col = (w_col - dq_col) * inv_u[j]
+                Eb[:, j] = err_col
+                if j + 1 < bw:
+                    Wb[:, j + 1 :].addr_(err_col, Ub[j, j + 1 :], alpha=-1.0)
+            if b1 < K:
+                Wc[:, b1:].addmm_(Eb, U[b0:b1, b1:], alpha=-1.0)
+        C_p = cb[Q_p.long()]
+        num_s = ((Wp @ Hp) * C_p).sum(dim=-1)
+        den_s = ((C_p @ Hp) * C_p).sum(dim=-1).clamp_min(1e-20)
+        s_opt = (num_s / den_s).clamp_min(1e-12)
+        dW = C_p * s_opt.unsqueeze(-1) - Wp
+        row_err = ((dW @ Hp) * dW).sum(dim=-1)
+        return Q_p, s_opt, row_err
 
-    # Optimal H-weighted row scale refit against rotated target
-    C_p = cb[Q_p.long()]
-    num_s = ((Wp @ Hp) * C_p).sum(dim=-1)
-    den_s = ((C_p @ Hp) * C_p).sum(dim=-1).clamp_min(1e-20)
-    scales = (num_s / den_s).clamp_min(1e-12)
-    Q_nat = Q_p[:, inv_perm]
-    return Q_nat, scales
+    Q1, s1, err1 = _run_pass(s_init)
+    if two_pass:
+        Q2, s2, err2 = _run_pass(s1)
+        better = torch.isfinite(err2) & (err2 < err1)
+        Q_best = torch.where(better.unsqueeze(-1), Q2, Q1)
+        s_best = torch.where(better, s2, s1)
+    else:
+        Q_best, s_best = Q1, s1
+
+    Q_nat = Q_best[:, inv_perm]
+    return Q_nat, s_best
 
 
 @torch.no_grad()
@@ -801,11 +835,12 @@ def jangh_mismatch_gptq(
     damp: float = 0.01,
     block_size: int = 128,
     unit_gain: bool = True,
+    scale_gamma: float = 0.5,
     ctx: Optional[dict] = None,
     alpha_max: float = 1.0,
     alpha_override: Optional[float] = None,
 ) -> tuple[np.ndarray, torch.Tensor, torch.Tensor, dict]:
-    """Mismatch-corrected act-order JANGH (H32 odd-cubic) GPTQ with 3-way dominance guard.
+    """Mismatch-corrected 2-pass act-order JANGH (H32 odd-cubic) GPTQ with 3-way dominance guard.
 
     Returns ``(packed_u32_3d [1,N,K*b//32], scales_f16_2d [1,N], unit_gain_2d [1,N], report)``.
     """
@@ -849,7 +884,7 @@ def jangh_mismatch_gptq(
     s_rtn = s_rtn.squeeze(-1)
     loss_rtn, _ = _eval_nat(q_rtn, s_rtn)
 
-    # Candidate 2: Unshifted JANGH GPTQ
+    # Candidate 2: Unshifted JANGH GPTQ (2-pass)
     q_g0, s_g0 = _jangh_actorder_gptq_core(Wr_orig, Wr_orig, Hp, U_p, perm, inv_perm, cb, block_size)
     loss_g0, _ = _eval_nat(q_g0, s_g0)
 
@@ -857,7 +892,7 @@ def jangh_mismatch_gptq(
     if math.isfinite(loss_g0) and loss_g0 < best_loss:
         best_sel, best_loss, best_q, best_s = "GPTQ", loss_g0, q_g0, s_g0
 
-    # Candidate 3: Mismatch-corrected JANGH GPTQ
+    # Candidate 3: Mismatch-corrected JANGH GPTQ (2-pass)
     loss_mm = loss_g0
     if alpha > 1e-6:
         W_tgt = W32 + alpha * (W32 @ P.T)
@@ -867,16 +902,15 @@ def jangh_mismatch_gptq(
         if math.isfinite(loss_mm) and loss_mm < best_loss:
             best_sel, best_loss, best_q, best_s = "MISMATCH_GPTQ", loss_mm, q_mm, s_mm
 
-    # Variance-preserving Hessian-weighted unit-gain fold (<w,w>_Hr / <w,q>_Hr clamped to [0.5, 2.0]).
-    # Unit-gain restores exact layer output variance (gain=1.0) rather than minimizing single-matrix MSE,
-    # preventing cumulative variance decay across deep transformer stacks.
+    # Exact variance-preserving H-metric blend: s_var = sqrt(ww / qq) blended with s_mse = wc / qq
+    # (fixes 1/cos^2(theta) variance overshoot of ww/wq at low bit-widths while preventing variance collapse).
     dq_rot_raw = cb[best_q.long()] * best_s.unsqueeze(1)
     ref_rot = h32_torch(W32 + alpha * (W32 @ P.T)) if best_sel == "MISMATCH_GPTQ" else Wr_orig
     ref_H = ref_rot @ Hr
     ww = (ref_H * ref_rot).sum(dim=-1)
-    wq = (ref_H * dq_rot_raw).sum(dim=-1).clamp_min(1e-20)
-    ug = torch.where(wq > 1e-20, ww / wq, torch.ones_like(ww)).clamp(0.5, 2.0)
-    ug = torch.where(torch.isfinite(ug), ug, torch.ones_like(ug))
+    wc = (ref_H * dq_rot_raw).sum(dim=-1)
+    qq = ((dq_rot_raw @ Hr) * dq_rot_raw).sum(dim=-1)
+    ug = blend_variance_scale_torch(ww, wc, qq, gamma=scale_gamma) if unit_gain else torch.ones_like(ww)
 
     final_s = (best_s * ug) if unit_gain else best_s
     packed_3d = pack_bitstream_torch(best_q, bits).cpu().numpy()[None, :, :]
