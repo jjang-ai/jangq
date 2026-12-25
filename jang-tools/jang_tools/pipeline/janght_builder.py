@@ -890,6 +890,21 @@ def encode_tensor_jangt_torch(
 # ---------------------------------------------------------------------------
 # Streaming Multi-Family Bundle Writer (16 KiB APFS-aligned, atomic shards)
 # ---------------------------------------------------------------------------
+def _check_output_dir(model_dir: Path, output_dir: Path) -> None:
+    """Fail before any work if writing to ``output_dir`` would damage or mix up existing weights."""
+    if output_dir.resolve() == model_dir.resolve():
+        raise ValueError(f"Output directory is the source checkpoint, which would be overwritten: {output_dir}")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise NotADirectoryError(f"Output path exists and is not a directory: {output_dir}")
+    # Loaders glob ``model-*.safetensors``, so shards left by an earlier run would be loaded with the new ones.
+    old = sorted(p.name for p in output_dir.glob("*.safetensors"))
+    if old:
+        raise FileExistsError(
+            f"Output directory already holds {len(old)} safetensors file(s) (first: {old[0]}): {output_dir}. "
+            "Choose a new directory or remove the old bundle first."
+        )
+
+
 class AlignedShardWriter:
     """Streams PyTorch/NumPy tensors (incl. BF16, F8_E4M3, F8_E8M0, U32) into 16 KiB-aligned shards."""
 
@@ -1282,6 +1297,7 @@ def convert_model_janght(
     t0 = time.time()
     mdir = Path(model_dir).expanduser()
     odir = Path(output_dir).expanduser()
+    _check_output_dir(mdir, odir)
     odir.mkdir(parents=True, exist_ok=True)
     dev = _select_device(device)
     hdir = Path(hessian_dir).expanduser() if hessian_dir else None
