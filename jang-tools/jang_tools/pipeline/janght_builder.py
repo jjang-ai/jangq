@@ -854,6 +854,8 @@ def encode_tensor_jangt_torch(
             max_outliers=max_outliers,
             use_col_scale=use_col_scale,
             seed=seed,
+            # Rows are independent: a full-height chunk is bit-identical and ~5x faster on CUDA
+            row_chunk=max(128, min(N, 2048)) if device.type == "cuda" else 128,
         )
         packed_l.append(enc["packed"])
         scale_l.append(enc["scale"].numpy().astype(np.float32))
