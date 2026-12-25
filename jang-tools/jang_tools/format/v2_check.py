@@ -1,0 +1,133 @@
+"""Header-only checks for v2 bundles (``model.safetensors.index.json`` + ``model-*.safetensors``).
+
+Reads the index and each shard's safetensors header, never tensor data, so a bundle of several
+hundred GB takes well under a second and needs neither MLX nor a GPU.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from .spec import JANG_CONFIG_FILENAME, JANG_INDEX_FILENAME, JANG_V2_INDEX_FILENAME
+from .._json_utils import read_json_object
+
+# A module stored under the key's suffix can't be decoded without the listed ones
+_COMPANIONS = {
+    ".scales": (".weight",),
+    ".tq2_packed": (".tq2_scales",),
+    ".jt_packed": (".jt_scale", ".jt_su"),
+    ".mxfp4_packed": (".mxfp4_shifts", ".mxfp4_row_scale"),
+}
+_KIND = {".scales": "affine", ".tq2_packed": "JANGH", ".jt_packed": "JANGT", ".mxfp4_packed": "MXFP4"}
+_MAX_LISTED = 5
+
+
+def is_v2_bundle(path: str | Path) -> bool:
+    """True unless ``path`` holds v1 files (``model.jang.index.json`` / ``*.jang.safetensors``)."""
+    path = Path(path)
+    if (path / JANG_INDEX_FILENAME).exists() or any(path.glob("*.jang.safetensors")):
+        return False
+    return (path / JANG_V2_INDEX_FILENAME).exists() or any(path.glob("model*.safetensors"))
+
+
+def _read_header(shard: Path) -> dict[str, Any]:
+    size = shard.stat().st_size
+    with shard.open("rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        if size < 8 or n > size - 8:
+            raise ValueError("truncated: the header is incomplete")
+        try:
+            header = json.loads(f.read(n))
+        except ValueError as exc:
+            raise ValueError(f"unreadable header: {exc}") from exc
+    header.pop("__metadata__", None)
+    want = 8 + n + max((t["data_offsets"][1] for t in header.values()), default=0)
+    if size != want:
+        raise ValueError(f"wrong size: {size:,} bytes on disk, the header describes {want:,}")
+    return header
+
+
+def _listed(names: list[str]) -> str:
+    more = len(names) - _MAX_LISTED
+    return ", ".join(sorted(names)[:_MAX_LISTED]) + (f" and {more} more" if more > 0 else "")
+
+
+def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
+    """Return ``(summary, problems)``; the bundle is complete when ``problems`` is empty."""
+    path = Path(path)
+    problems: list[str] = []
+    jang = read_json_object(path / JANG_CONFIG_FILENAME, purpose="JANG config")
+    read_json_object(path / "config.json", purpose="model config")
+
+    # Loaders read every model*.safetensors, whether or not the index names it
+    on_disk = {p.name for p in path.glob("model*.safetensors")}
+    weight_map: dict[str, str] | None = None
+    if (path / JANG_V2_INDEX_FILENAME).exists():
+        index = read_json_object(path / JANG_V2_INDEX_FILENAME, purpose="shard index")
+        weight_map = index.get("weight_map")
+        if not isinstance(weight_map, dict) or not weight_map:
+            raise ValueError(f"shard index at {path / JANG_V2_INDEX_FILENAME} has no 'weight_map'")
+        named = set(weight_map.values())
+        bad = [s for s in named if ".." in s or s.startswith("/")]
+        if bad:
+            raise ValueError(f"Invalid shard path in index: {_listed(bad)}")
+        missing = [s for s in named if not (path / s).is_file()]
+        if missing:
+            problems.append(f"shards missing from disk: {_listed(missing)}")
+        extra = list(on_disk - named)
+        if extra:
+            problems.append(f"shards on disk that the index doesn't name (left by an earlier run?): {_listed(extra)}")
+        shards = sorted(named - set(missing))
+    else:
+        shards = sorted(on_disk)
+        if len(shards) > 1:
+            problems.append(f"{len(shards)} shards but no {JANG_V2_INDEX_FILENAME}")
+
+    where: dict[str, str] = {}
+    data_bytes = 0
+    unread: set[str] = set()
+    for shard in shards:
+        try:
+            header = _read_header(path / shard)
+        except ValueError as exc:
+            problems.append(f"{shard}: {exc}")
+            unread.add(shard)
+            continue
+        twice = [k for k in header if k in where]
+        if twice:
+            problems.append(f"{shard}: tensors already in another shard: {_listed(twice)}")
+        where.update(dict.fromkeys(header, shard))
+        data_bytes += sum(t["data_offsets"][1] - t["data_offsets"][0] for t in header.values())
+
+    if weight_map is not None:
+        absent = [k for k, s in weight_map.items() if s in shards and s not in unread and where.get(k) != s]
+        if absent:
+            problems.append(f"tensors not in the shard the index gives: {_listed(absent)}")
+        unlisted = [k for k in where if k not in weight_map]
+        if unlisted:
+            problems.append(f"tensors the index doesn't name: {_listed(unlisted)}")
+
+    known = set(where) | set(weight_map or ())
+    kinds: Counter[str] = Counter()
+    lacking: list[str] = []
+    for key in where:
+        for suffix, needed in _COMPANIONS.items():
+            if key.endswith(suffix):
+                base = key[: -len(suffix)]
+                kinds[_KIND[suffix]] += 1
+                lacking += [base + s for s in needed if base + s not in known]
+    if lacking:
+        problems.append(f"quantized modules without their companion tensors: {_listed(lacking)}")
+
+    summary = {
+        "format_name": jang.get("format_name") or jang.get("format", "unknown"),
+        "whole_model_bpw": jang.get("whole_model_bpw"),
+        "shards": len(shards),
+        "tensors": len(where),
+        "tensor_gib": round(data_bytes / 1024**3, 2),
+        "quantized_modules": dict(sorted(kinds.items())),
+    }
+    return summary, problems
