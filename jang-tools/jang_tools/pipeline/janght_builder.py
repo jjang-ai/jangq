@@ -995,6 +995,26 @@ def _sanitize_key_and_tensor(
     return [(k, tensor)]
 
 
+def _check_plan_covers_model(
+    meta: Mapping[str, dict[str, Any]],
+    tensor_specs: Mapping[str, dict[str, Any]],
+    family: FamilySpec,
+) -> None:
+    """Fail when the plan was made for another checkpoint; unplanned weights would be written unquantized."""
+    missing = [
+        k
+        for k, info in sorted(meta.items())
+        if k not in tensor_specs
+        and not info.get("is_scale_sibling")
+        and not _is_force_keep_tensor(k, info["logical_shape"], info["dtype"], family, info.get("native_format"))
+    ]
+    if missing:
+        raise ValueError(
+            f"The plan has no entry for {len(missing)} weight(s) of this model (first: {missing[0]}). "
+            'Was it made for another checkpoint? Use {"mode": "keep"} to leave a weight unquantized on purpose.'
+        )
+
+
 def _lookup_act_stat(
     act_stats: Mapping[str, dict[str, np.ndarray]],
     full_key: str,
@@ -1291,6 +1311,7 @@ def convert_model_janght(
     tensor_specs: dict[str, dict[str, Any]] = plan["tensor_specs"]
     src_cfg = json.loads((mdir / "config.json").read_text())
     tcfg = src_cfg.get("text_config") if isinstance(src_cfg.get("text_config"), dict) else src_cfg
+    _check_plan_covers_model(meta, tensor_specs, family)
 
     shard_handles: dict[str, Any] = {}
 
