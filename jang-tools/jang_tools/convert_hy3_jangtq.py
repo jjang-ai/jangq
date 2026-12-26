@@ -572,6 +572,16 @@ if tok_cfg.exists() and template.exists():
         with open(tok_cfg, "w") as f:
             json.dump(tc, f, indent=2, ensure_ascii=False)
 
+# Stamp the full capabilities block from the finished folder: the one above lacks the per-modality fields
+# that the verifier below requires.
+from jang_tools.capabilities import build_capabilities
+capabilities = build_capabilities(jang_config, config_out, OUT)
+if capabilities is not None:
+    for target, fname in ((config_out, "config.json"), (jang_config, "jang_config.json")):
+        target["capabilities"] = capabilities
+        with open(OUT / fname, "w") as f:
+            json.dump(target, f, indent=2)
+
 # Build JANGTQ runtime sidecar
 print("\n  Building jangtq_runtime.safetensors sidecar...", flush=True)
 try:
