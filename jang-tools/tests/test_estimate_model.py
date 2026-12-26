@@ -195,3 +195,26 @@ def test_predict_fallback_still_works_for_dense_model(tmp_path):
         f"dense llama 7B-class fallback produced source_gb={r['source_gb']}; "
         f"expected 5-40 GB range"
     )
+
+
+@pytest.mark.parametrize("layout", ["fp16-first", "fp8-first", "single", "fp16-only"])
+def test_estimate_uses_all_source_weights(tmp_path, layout):
+    import torch
+    from safetensors.torch import save_file
+    from jang_tools.recommend import recommend
+
+    (tmp_path / "config.json").write_text('{"model_type": "llama"}')
+    half = {"model.embed_tokens.weight": torch.zeros(32, 128, dtype=torch.float16)}
+    low = {"model.layers.0.self_attn.q_proj.weight":
+           torch.zeros(128, 128, dtype=torch.float8_e4m3fn)}
+    shards = {"fp16-first": [half, low], "fp8-first": [low, half],
+              "single": [{**low, **half}], "fp16-only": [half]}[layout]
+    for i, shard in enumerate(shards):
+        save_file(shard, tmp_path / f"model-{i}.safetensors")
+
+    # Same profile and number of elements, allowing for the small headers.
+    n = sum(t.numel() for shard in shards for t in shard.values())
+    assert predict(tmp_path, "JANG_4K")["predicted_output_bytes"] == pytest.approx(
+        n * 4 / 8 * 1.05, rel=0.02)
+    expected = "float16" if layout == "fp16-only" else "float8_e4m3fn"
+    assert recommend(tmp_path)["detected"]["source_dtype"] == expected
