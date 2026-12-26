@@ -48,3 +48,29 @@ def test_channel_parser_plain_reply(name):
     parser = get_parser(name)()
     msg = parser.extract_reasoning_streaming("", "yes", "yes")
     assert msg.content == "yes"
+
+
+@pytest.mark.parametrize("name", ["deepseek_r1", "poolside_v1", "glm_think_block", "think_xml"])
+def test_tag_cut_by_a_stream_chunk(name):
+    from jang_tools.reasoning import get_parser
+
+    parser = get_parser(name)()
+    text = f"{parser.start_token}why{parser.end_token}yes"
+    for i in range(1, len(text)):
+        parser.reset_state()
+        first = parser.extract_reasoning_streaming("", text[:i], text[:i])
+        last = parser.extract_reasoning_streaming(text[:i], text, text[i:])
+        assert "".join(m.reasoning or "" for m in (first, last) if m) == "why"
+        assert "".join(m.content or "" for m in (first, last) if m) == "yes"
+
+
+def test_deepseek_keeps_a_held_back_character():
+    from jang_tools.reasoning import get_parser
+
+    parser = get_parser("deepseek_r1")()
+    parser.reset_state(think_in_prompt=True)
+    text, i = "Check 2 < 3</think>yes", len("Check 2 <")
+    first = parser.extract_reasoning_streaming("", text[:i], text[:i])
+    last = parser.extract_reasoning_streaming(text[:i], text, text[i:])
+    assert "".join(m.reasoning or "" for m in (first, last) if m) == "Check 2 < 3"
+    assert last.content == "yes"
