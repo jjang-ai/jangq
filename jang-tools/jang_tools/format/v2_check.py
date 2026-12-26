@@ -54,6 +54,43 @@ def _listed(names: list[str]) -> str:
     return ", ".join(sorted(names)[:_MAX_LISTED]) + (f" and {more} more" if more > 0 else "")
 
 
+def _check_classic_files(path: Path, jang: dict) -> None:
+    """Only apply the MLX text tokenizer contract to the current classic writer."""
+    fmt = jang.get("format")
+    quant = jang.get("quantization") or {}
+    if not isinstance(quant, dict):
+        return
+    if not fmt and quant.get("method") == "jang-importance":
+        raise ValueError("Missing format in jang_config.json")
+    if fmt not in ("jang", "jjqf", "mxq"):
+        return
+    version = jang.get("format_version", "1.0")
+    if int(str(version).split(".")[0]) > 2:
+        raise ValueError(f"Unsupported JANG format version: {version}")
+    if (fmt != "jang"
+            or quant.get("tensor_quantization_manifest_schema") != 1
+            or not isinstance(jang.get("capabilities"), dict)
+            or jang["capabilities"].get("modality") != "text"):
+        return
+
+    config = path / "tokenizer_config.json"
+    tc = read_json_object(config, purpose="tokenizer config") if config.exists() else {}
+    tokenizer = path / "tokenizer.json"
+    # MLX parses tokenizer.json if present, even with a fallback vocabulary.
+    data = read_json_object(tokenizer, purpose="tokenizer") if tokenizer.exists() else None
+    # Model-specific tokenizers can work without this file.
+    if tc.get("tokenizer_class") not in ("PreTrainedTokenizerFast", "TokenizersBackend"):
+        return
+    if tc.get("auto_map") or tc.get("tokenizer_file") or any(
+        next(path.glob(pattern), None) for pattern in ("*.model", "*.tiktoken", "vocab.*")
+    ):
+        return
+    if data is None:
+        raise ValueError("Missing tokenizer.json and no alternative vocabulary found")
+    if not data.get("model"):
+        raise ValueError("Missing tokenizer model in tokenizer.json")
+
+
 def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
     """Return ``(summary, problems)``; the bundle is complete when ``problems`` is empty."""
     path = Path(path)
@@ -120,6 +157,11 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
                 lacking += [base + s for s in needed if base + s not in known]
     if lacking:
         problems.append(f"quantized modules without their companion tensors: {_listed(lacking)}")
+
+    try:
+        _check_classic_files(path, jang)
+    except ValueError as exc:
+        problems.append(str(exc))
 
     summary = {
         "format_name": jang.get("format_name") or jang.get("format", "unknown"),
