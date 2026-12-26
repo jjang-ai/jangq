@@ -24,7 +24,10 @@ def begin_run(out_dir: Path, settings: dict[str, Any], *, has_parts: bool) -> No
     if has_parts:
         if record.exists():
             old = json.loads(record.read_text(encoding="utf-8"))
-            changed = sorted(k for k in old.keys() | settings.keys() if old.get(k) != settings.get(k))
+            # Compared as text: between equally long bit-map patterns the first one wins, so order counts
+            changed = sorted(
+                k for k in old.keys() | settings.keys() if json.dumps(old.get(k)) != json.dumps(settings.get(k))
+            )
             if changed:
                 raise ValueError(
                     f"{out_dir} holds an unfinished conversion with other settings (changed: {', '.join(changed)}). "

@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
+from jang_tools import run_settings
+
 H = 64
 COMMON = {"num_hidden_layers": 1, "hidden_size": H, "intermediate_size": H, "moe_intermediate_size": H}
 ATTENTION = [f"model.layers.0.self_attn.{p}_proj.weight" for p in "qkvo"]
@@ -119,3 +121,12 @@ def test_segment_driver_refuses_segments_of_another_bit_map(tmp_path, monkeypatc
     run(4)
     assert len(calls) == 1  # only the missing segment
     assert (out / "model.safetensors.index.json").exists() and not list(out.glob(".jang_run*"))
+
+
+def test_reordered_bit_map_is_another_setting(tmp_path):
+    """Between two patterns of equal length the first one wins, so their order decides the bits."""
+    bit_map = {"layers.*.q_proj": 4, "layers.0.*_proj": 8}
+    run_settings.begin_run(tmp_path, {"bit_map": bit_map}, has_parts=False)
+    run_settings.begin_run(tmp_path, {"bit_map": dict(bit_map)}, has_parts=True)
+    with pytest.raises(ValueError, match="bit_map"):
+        run_settings.begin_run(tmp_path, {"bit_map": dict(reversed(bit_map.items()))}, has_parts=True)
