@@ -33,10 +33,8 @@ guard reported zero rejections while a model was actively getting worse).
 
 🚨 Packing
 ----------
-The shared ``gptq_mlx._pack_uint32`` is only correct for widths that divide 32
-(2/4/8); at 3/5/6 bits it produces a non-MLX layout that silently corrupts a
-bundle. JANG_6M uses **6-bit** tensors, so this module packs bit-contiguously
-and then verifies every tensor by round-tripping through ``mx.dequantize`` and
+JANG_6M uses **6-bit** tensors, so this module packs bit-contiguously and then
+verifies every tensor by round-tripping through ``mx.dequantize`` and
 comparing against the values it intended to write. A tensor that fails is
 rejected and left to ``mx.quantize`` RTN rather than shipped.
 """

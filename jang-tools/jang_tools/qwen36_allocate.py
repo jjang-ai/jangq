@@ -272,8 +272,7 @@ def main(argv) -> int:
     base_size = total_gib()
     # promote highest-score MLP/GDN modules while budget allows.
     # `--allowed-bits 4,8` restricts the ladder to widths a downstream stage can
-    # handle: `gptq_mlx` packs with `vals_per_u32 = 32 // bits`, so 3/5/6-bit
-    # mis-pack silently. A map that may be GPTQ'd must be built from {2,4,8}.
+    # handle.
     ALLOWED = allowed if allowed else [2, 3, 4, 5, 6, 8]
 
     def next_width(b):
