@@ -75,7 +75,9 @@ from .mismatch_gptq import (
 
 
 COPY_ROOT_FILES = (
+    "added_tokens.json",
     "chat_template.jinja",
+    "chat_template.json",
     "configuration.json",
     "generation_config.json",
     "merges.txt",
@@ -88,8 +90,9 @@ COPY_ROOT_FILES = (
     "tokenizer_config.json",
     "video_preprocessor_config.json",
     "vocab.json",
-    "LICENSE",
 )
+# LICENSE.txt, NOTICE, LICENSE-MODEL.md, ...: redistributing a bundle usually requires them
+_LICENSE_FILE_RE = re.compile(r"(licen[cs]e|notice)([._-].*)?", re.IGNORECASE)
 
 SIDECAR_SUBDIRS = ("dflash2", "dfly2", "dfly", "dspark", "mtp_draft", "engram")
 
@@ -2265,6 +2268,9 @@ def convert_model_janght(
         src = mdir / fname
         if src.exists():
             shutil.copy2(src, odir / fname)
+    for src in sorted(mdir.iterdir()):
+        if src.is_file() and _LICENSE_FILE_RE.fullmatch(src.name):
+            shutil.copy2(src, odir / src.name)
     for pyf in sorted(mdir.glob("*.py")):
         if pyf.is_file() and not pyf.name.startswith("."):
             shutil.copy2(pyf, odir / pyf.name)
