@@ -48,6 +48,7 @@ def _fail(msg):
 
 
 def probe_template(b: Path) -> dict:
+    from jinja2.exceptions import TemplateError  # what a template's raise_exception() raises
     from transformers import AutoTokenizer
     tk = AutoTokenizer.from_pretrained(str(b))
     u = [{"role": "user", "content": "hi"}]
@@ -64,7 +65,7 @@ def probe_template(b: Path) -> dict:
     for e in EFFORT_CANDIDATES:
         try:
             r(u, reasoning_effort=e); efforts.append(e)
-        except (ValueError, TypeError, RuntimeError):
+        except (TemplateError, ValueError, TypeError, RuntimeError):
             continue
     default_effort = [e for e in efforts if r(u, reasoning_effort=e) == base]
     if len(default_effort) != 1:
@@ -74,8 +75,8 @@ def probe_template(b: Path) -> dict:
         r(u, reasoning_effort="__not_an_effort__"); _fail("template accepts any reasoning_effort; efforts not enumerable")
     except StampError:
         raise
-    except (ValueError, TypeError, RuntimeError):
-        off_ok = False
+    except (TemplateError, ValueError, TypeError, RuntimeError):
+        pass
     # preserve_thinking: does a historical assistant turn keep its reasoning?
     hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1", "reasoning_content": "SECRET_REASONING"},
             {"role": "user", "content": "q2"}]
