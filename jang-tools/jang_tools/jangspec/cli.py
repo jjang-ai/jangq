@@ -6,7 +6,8 @@ import argparse
 from pathlib import Path
 
 from .builder import JangSpecBuilder
-from .reader import JangSpecReader
+from .format import MANIFEST_FILENAME
+from .manifest import load_manifest
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -27,8 +28,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
-    reader = JangSpecReader(Path(args.bundle))
-    m = reader.manifest
+    m = load_manifest(Path(args.bundle) / MANIFEST_FILENAME)
     print(f"  bundle:        {args.bundle}")
     print(f"  source jang:   {m.source_jang}")
     print(f"  arch:          {m.target_arch}")
