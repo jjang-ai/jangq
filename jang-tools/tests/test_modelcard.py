@@ -245,3 +245,47 @@ def test_cli_json_output_license_unknown_signal(no_license_model_dir):
         "M202 regression: --json must expose `license_unknown: true` "
         "so programmatic consumers can gate HF upload on license set."
     )
+
+
+def test_card_uses_classic_writer_profile(tmp_path):
+    from jang_tools.format.writer import write_jang_v2_model
+    import numpy as np
+
+    write_jang_v2_model(
+        output_dir=tmp_path, tensors={"norm.weight": np.ones(32, np.float16)},
+        model_config={"model_type": "llama"},
+        jang_config={"source_model": {"name": "small-model"},
+                     "quantization": {"profile": "JANG_4M", "actual_bits": 5.25}},
+    )
+    card, _ = generate_card(tmp_path)
+    assert "profile: JANG_4M" in card and "actual_bits: 5.25" in card
+    assert "base_model: small-model" in card and "-p JANG_4M" in card
+
+
+@pytest.mark.parametrize("model_type, mode", [
+    ("llama", "affine"), ("llama", "jangtq2"), ("deepseek_v4", "affine"),
+])
+def test_card_uses_unified_writer_format(tmp_path, model_type, mode):
+    import numpy as np
+    from safetensors.numpy import save_file
+    from jang_tools.pipeline.janght_builder import convert_model_janght
+
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    (src / "config.json").write_text(json.dumps({"model_type": model_type, "hidden_size": 128}))
+    name = "model.layers.0.mlp.up_proj.weight"
+    save_file({name: np.ones((64, 128), np.float16)}, str(src / "model.safetensors"))
+    spec = {"mode": mode, "bits": 4 if mode == "affine" else 2}
+    plan = {"tensor_specs": {name: spec}, "resident_bf16_params": 64 * 128}
+    convert_model_janght(src, out, plan, device="cpu")
+    meta = json.loads((out / "jang_config.json").read_text())
+    card, _ = generate_card(out)
+    assert f"profile: {meta['format_name']}" in card
+    assert f"actual_bits: {meta['whole_model_bpw']}" in card
+    assert "JANG_4K" not in card and "load_jang_model" not in card
+    snippet = card.split("```python\n")[1].split("```")[0]
+    compile(snippet, "<example>", "exec")
+    if mode == "affine" and model_type == "llama":
+        assert "from mlx_lm import load" in snippet
+    else:
+        assert "check_v2_bundle" in snippet and "inspection only" in card.lower()

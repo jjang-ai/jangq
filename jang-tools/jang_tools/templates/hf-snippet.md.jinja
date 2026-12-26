@@ -1,12 +1,14 @@
-## Load `{{ model_name }}` in Python
+## {{ "Inspect" if inspect_only else "Load" }} `{{ model_name }}` in Python
 
 ```python
 {{ snippet_python_short }}
 ```
 
+{% if not inspect_only %}
 ### Via the CLI
 
 ```
 pip install 'jang[mlx]'
 mlx_lm.generate --model {{ hf_repo | default("YOUR_HF_ORG/" ~ model_name) }} --prompt "Hello"
 ```
+{% endif %}

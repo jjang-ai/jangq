@@ -79,11 +79,22 @@ def detect_capabilities(model_dir: Path) -> dict[str, Any]:
     tool_parser = cfg.get("tool_call_parser") or cfg.get("tool_choice_parser")
     reasoning_parser = cfg.get("reasoning_parser") or cfg.get("thinking_parser")
 
-    # Compute actual_bits from whichever field is available
-    actual_bits_raw = (
-        quant.get("actual_bits_per_weight")
-        or quant.get("actual_bits")
-    )
+    # Classic packs keep the profile under quantization. The unified
+    # writer records the resulting format and resident bpw at the top level.
+    unified = jang_cfg.get("format") == "jang_v2"
+    source = jang_cfg.get("source_model")
+    if isinstance(source, dict):
+        source = source.get("name")
+    fmt = jang_cfg.get("format_name") if unified else None
+    layout = (cfg.get("quantization") or {}) if unified else {}
+    modes = {s.get("mode") for s in layout.values() if isinstance(s, dict)}
+    # Affine weights alone do not imply support for a specialized architecture.
+    plain_affine = (jang_cfg.get("family") == "generic_dense" and modes == {"affine"}
+                    and not jang_cfg.get("has_vision") and not jang_cfg.get("has_audio"))
+
+    actual_bits_raw = jang_cfg.get("whole_model_bpw")
+    if actual_bits_raw is None:
+        actual_bits_raw = quant.get("actual_bits_per_weight") or quant.get("actual_bits")
     if actual_bits_raw is None:
         bw_list = quant.get("bit_widths_used") or [4]
         actual_bits_raw = sum(bw_list) / max(len(bw_list), 1)
@@ -94,12 +105,14 @@ def detect_capabilities(model_dir: Path) -> dict[str, Any]:
         "family": jang_cfg.get("family") or (
             "jangtq" if "tq_codebook" in quant else "jang"
         ),
-        "profile": jang_cfg.get("profile", "JANG_4K"),
+        "profile": fmt or quant.get("profile") or jang_cfg.get("profile") or "JANG_4K",
+        "unified": unified,
+        "inspect_only": unified and not plain_affine,
         "actual_bits": actual_bits_raw,
-        "block_size": quant.get("block_size", 64),
+        "block_size": layout.get("group_size") if unified else quant.get("block_size", 64),
         "base_model": (
             cfg.get("_name_or_path")
-            or jang_cfg.get("source_model")
+            or source
             or model_type
         ),
         "license": cfg.get("license"),
