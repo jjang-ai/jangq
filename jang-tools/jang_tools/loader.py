@@ -1382,6 +1382,11 @@ def _repack_jang_to_mlx(
             tensor_to_shard[key] = sf_str
             all_tensor_names.append(key)
 
+    if index_path:
+        missing = index["weight_map"].keys() - tensor_to_shard.keys()
+        if missing:
+            raise ValueError(f"Missing indexed tensor: {min(missing)}")
+
     class LazyTensors:
         def __getitem__(self, key):
             sf_str = tensor_to_shard[key]
