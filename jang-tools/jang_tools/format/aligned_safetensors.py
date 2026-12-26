@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import struct
@@ -67,6 +68,30 @@ def _read_header(path: Path) -> tuple[int, dict]:
     if not isinstance(header, dict):
         raise ValueError(f"safetensors header is not an object: {path}")
     return 8 + header_length, header
+
+
+def _check_payload_ranges(header: dict, payload_bytes: int) -> None:
+    """Safetensors payloads cover the file once, even before realignment."""
+    ranges = []
+    for name, desc in header.items():
+        if name == "__metadata__":
+            continue
+        try:
+            start, end = desc["data_offsets"]
+            size = _DTYPE_BYTES.get(desc["dtype"])
+            if (type(start) is not int or type(end) is not int or end < start
+                    or (size and end - start != size * math.prod(desc["shape"]))):
+                raise ValueError
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid data offsets for {name}") from exc
+        ranges.append((start, end, name))
+    cursor = 0
+    for start, end, name in sorted(ranges):
+        if start != cursor:
+            raise ValueError(f"overlapping or missing data at offset {start} for {name}")
+        cursor = end
+    if cursor != payload_bytes:
+        raise ValueError(f"wrong size: final data offset {cursor}, payload size {payload_bytes}")
 
 
 def _copy_range(
@@ -127,10 +152,7 @@ def rewrite_aligned_safetensors(
             raise ValueError(f"invalid payload range for {name}: {source}")
         tensors.append((name, descriptor, start, end, _DTYPE_BYTES[dtype]))
 
-    source_size = source.stat().st_size
-    for name, _, _, end, _ in tensors:
-        if data_start + end > source_size:
-            raise ValueError(f"payload for {name} exceeds source size: {source}")
+    _check_payload_ranges(header, source.stat().st_size - data_start)
 
     # Place page-multiple tensors first (largest first) so every page-multiple
     # tensor sits on an exact page boundary; follow with remaining tensors in

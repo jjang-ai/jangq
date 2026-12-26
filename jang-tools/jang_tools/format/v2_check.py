@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .aligned_safetensors import _check_payload_ranges
 from .spec import JANG_CONFIG_FILENAME, JANG_INDEX_FILENAME, JANG_V2_INDEX_FILENAME
 from .._json_utils import read_json_object
 
@@ -44,9 +45,7 @@ def _read_header(shard: Path) -> dict[str, Any]:
         except ValueError as exc:
             raise ValueError(f"unreadable header: {exc}") from exc
     header.pop("__metadata__", None)
-    want = 8 + n + max((t["data_offsets"][1] for t in header.values()), default=0)
-    if size != want:
-        raise ValueError(f"wrong size: {size:,} bytes on disk, the header describes {want:,}")
+    _check_payload_ranges(header, size - 8 - n)
     return header
 
 
