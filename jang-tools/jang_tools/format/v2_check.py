@@ -59,7 +59,8 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
     path = Path(path)
     problems: list[str] = []
     jang = read_json_object(path / JANG_CONFIG_FILENAME, purpose="JANG config")
-    read_json_object(path / "config.json", purpose="model config")
+    config = read_json_object(path / "config.json", purpose="model config")
+    quant = config.get("quantization") or {}
 
     # Loaders read every model*.safetensors, whether or not the index names it
     on_disk = {p.name for p in path.glob("model*.safetensors")}
@@ -86,6 +87,7 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
             problems.append(f"{len(shards)} shards but no {JANG_V2_INDEX_FILENAME}")
 
     where: dict[str, str] = {}
+    layouts = {}
     data_bytes = 0
     unread: set[str] = set()
     for shard in shards:
@@ -99,6 +101,9 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
         if twice:
             problems.append(f"{shard}: tensors already in another shard: {_listed(twice)}")
         where.update(dict.fromkeys(header, shard))
+        for key, tensor in header.items():
+            if key.endswith((".weight", ".scales", ".biases")):
+                layouts[key] = tensor["dtype"], tensor["shape"]
         data_bytes += sum(t["data_offsets"][1] - t["data_offsets"][0] for t in header.values())
 
     if weight_map is not None:
@@ -118,6 +123,27 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
                 base = key[: -len(suffix)]
                 kinds[_KIND[suffix]] += 1
                 lacking += [base + s for s in needed if base + s not in known]
+    # Both v2 writers describe affine modules in config.json. A matching
+    # index alone cannot tell us that the stored groups fit the matrix.
+    for key, (dtype, shape) in layouts.items():
+        if dtype != "U32" or not key.endswith(".weight"):
+            continue
+        base = key[:-7]
+        spec = quant.get(base) if isinstance(quant, dict) else None
+        if not isinstance(spec, dict) or spec.get("mode") != "affine":
+            continue
+        scales, biases = base + ".scales", base + ".biases"
+        lacking.extend(k for k in (scales, biases) if k not in known)
+        if scales not in layouts or biases not in layouts:
+            continue
+        groups = layouts[scales][1]
+        bits = spec.get("storage_bits", spec.get("bits"))
+        size = spec.get("group_size")
+        if (not shape or not groups or shape[:-1] != groups[:-1] or groups != layouts[biases][1]
+                or not isinstance(bits, int) or not isinstance(size, int) or bits <= 0 or size <= 0
+                or shape[-1] * 32 != groups[-1] * size * bits):
+            problems.append(f"{base}: affine weights, scales and biases do not match "
+                            f"bits={bits}, group_size={size}")
     if lacking:
         problems.append(f"quantized modules without their companion tensors: {_listed(lacking)}")
 

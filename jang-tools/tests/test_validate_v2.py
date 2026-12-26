@@ -111,3 +111,32 @@ def test_damage_reports_only_the_damage(bundle):
     _delete_shard(bundle)
     _, problems = check_v2_bundle(bundle)
     assert len(problems) == 1
+
+
+@pytest.mark.parametrize("damage", ["scales", "biases", "shape", "group_size", "bits"])
+def test_validate_affine_group_layout(tmp_path, damage):
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    base = "model.layers.0.mlp.up_proj"
+    (src / "config.json").write_text(json.dumps({"model_type": "llama", "hidden_size": 128}))
+    w = np.random.default_rng(0).standard_normal((64, 128)).astype(np.float16)
+    save_file({base + ".weight": w}, str(src / "model.safetensors"))
+    spec = {"mode": "affine", "bits": 4, "group_size": 64}
+    convert_model_janght(src, out, {"tensor_specs": {base + ".weight": spec}},
+                         device="cpu", shard_gib=1e-6)
+    assert check_v2_bundle(out)[1] == []
+
+    if damage in ("scales", "biases"):
+        _drop(out, "." + damage, from_index=True)
+    elif damage == "shape":
+        key = base + ".scales"
+        shard = out / json.loads((out / INDEX).read_text())["weight_map"][key]
+        tensors = load_file(str(shard))
+        tensors[key] = tensors[key][:, :1].copy()
+        save_file(tensors, str(shard))
+    else:
+        config = json.loads((out / "config.json").read_text())
+        config["quantization"][base][damage] //= 2
+        (out / "config.json").write_text(json.dumps(config))
+    result = _run("validate", out)
+    assert result.returncode == 1 and base in result.stdout, result.stdout
