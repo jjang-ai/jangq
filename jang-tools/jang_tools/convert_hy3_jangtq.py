@@ -45,6 +45,7 @@ _args, _rest = _ap.parse_known_args()
 sys.argv = [sys.argv[0]] + _rest
 
 from jang_tools.progress import ProgressEmitter
+from jang_tools.run_settings import begin_run, end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
 from jang_tools.shard_resume import resumable_shards
@@ -319,6 +320,11 @@ def add_tensor(name: str, arr: np.ndarray) -> None:
 
 
 # Resume support
+begin_run(
+    OUT,
+    {"source": str(SRC.resolve()), "profile": PROFILE, "seed": SEED},
+    has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
+)
 done_keys: set[str] = set()
 existing_shards = resumable_shards(OUT)
 if existing_shards:
@@ -417,6 +423,7 @@ for i in range(1, shard_idx + 1):
     if old.exists():
         old.rename(new)
 shard_map = {k: v.replace("XXXXX", f"{shard_idx:05d}") for k, v in shard_map.items()}
+end_run(OUT)
 
 # total_size from index entries (computed after rename)
 total_size = 0

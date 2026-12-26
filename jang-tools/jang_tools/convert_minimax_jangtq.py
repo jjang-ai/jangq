@@ -34,6 +34,7 @@ progress = ProgressEmitter(
 )
 
 from jang_tools.fp8 import load_fp8_tensor
+from jang_tools.run_settings import begin_run, end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
 from jang_tools.shard_resume import resumable_shards
@@ -214,6 +215,11 @@ try:
 
 
     # === Resume: scan existing shards ===
+    begin_run(
+        OUT,
+        {"source": str(SRC.resolve()), "profile": PROFILE, "seed": SEED},
+        has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
+    )
     done_keys = set()
     existing_shards = resumable_shards(OUT)
     if existing_shards:
@@ -370,6 +376,7 @@ try:
         if old.exists():
             old.rename(new)
     shard_map = {k: v.replace("XXXXX", f"{shard_idx:05d}") for k, v in shard_map.items()}
+    end_run(OUT)
 
     # Write index
     index = {"metadata": {"format": "jangtq", "total_size": sum(v.nbytes for v in shard_tensors.values())},

@@ -47,6 +47,20 @@ def main():
     refuse_old_shards(out_dir)
     n = count_tensors(args.model, args.mtp)
     print(f"{n} tensors → segments of {args.seg_size}")
+    from ..run_settings import begin_run, end_run, file_stamp
+
+    begin_run(
+        out_dir,
+        {
+            "model": str(Path(args.model).resolve()),
+            "bit_map": json.loads(Path(args.bit_map).read_text()),
+            "awq_scales": file_stamp(args.awq_scales),
+            "imatrix": file_stamp(args.imatrix),
+            "seg_size": args.seg_size,
+            "mtp": args.mtp,
+        },
+        has_parts=any(out_dir.glob("seg_*/map.json")),
+    )
 
     seg_names = []
     t0 = time.time()
@@ -97,6 +111,7 @@ def main():
     for old, new in final.items():
         shutil.move(str(out_dir / old), str(out_dir / new))
     weight_map = {k: final[v] for k, v in weight_map.items()}
+    end_run(out_dir)
     (out_dir / "model.safetensors.index.json").write_text(json.dumps(
         {"metadata": {"total_size": total}, "weight_map": weight_map}, indent=1))
 

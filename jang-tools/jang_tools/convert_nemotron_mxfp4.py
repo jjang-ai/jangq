@@ -44,6 +44,7 @@ progress = ProgressEmitter(
     quiet_text=_args.quiet_text,
 )
 
+from jang_tools.run_settings import begin_run, end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.shard_resume import resumable_shards
 
@@ -200,6 +201,11 @@ try:
             flush_shard()
 
     # Resume support
+    begin_run(
+        OUT,
+        {"source": str(SRC.resolve()), "bits": BITS, "group_size": GROUP, "mode": MODE},
+        has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
+    )
     done_keys: set[str] = set()
     existing_shards = resumable_shards(OUT)
     if existing_shards:
@@ -339,6 +345,7 @@ try:
         if old.exists():
             old.rename(new)
     shard_map = {k: v.replace("XXXXX", f"{shard_idx:05d}") for k, v in shard_map.items()}
+    end_run(OUT)
 
     total_bytes = sum(sf.stat().st_size for sf in OUT.glob("model-*-of-*.safetensors"))
     index = {"metadata": {"format": "mlx", "total_size": total_bytes},
