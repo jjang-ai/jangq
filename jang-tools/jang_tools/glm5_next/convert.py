@@ -29,6 +29,8 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from jang_tools.output_dir import refuse_old_shards
+
 SHARD_BYTES = 5 * 2**30
 
 KEEP_SUFFIXES = (
@@ -214,6 +216,8 @@ def main():
 
     model_dir, out_dir = Path(args.model), Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if not args.segment:
+        refuse_old_shards(out_dir)
     bit_map = json.loads(Path(args.bit_map).read_text())
 
     weights = {}

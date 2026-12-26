@@ -47,6 +47,7 @@ from ..format.aligned_safetensors import (
     verify_safetensors_page_alignment,
 )
 from ..jangt.fractional import L_DEFAULT, V1_COMPAT_RATES, jangt_v1_header, jangt_v2_header, normalize_rate
+from ..output_dir import refuse_old_shards
 from ..pipeline.janght_builder import (
     COPY_ROOT_FILES,
     SIDECAR_SUBDIRS,
@@ -325,6 +326,8 @@ def main():
 
     model_dir, out_dir = Path(args.model).expanduser(), Path(args.out).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
+    if not args.segment and not args.dry_run:
+        refuse_old_shards(out_dir)
     bit_map = json.loads(Path(args.bit_map).read_text())
     src_cfg = json.loads((model_dir / "config.json").read_text())
     hc_count = int((src_cfg.get("text_config") or src_cfg).get("hc_count", 4))
