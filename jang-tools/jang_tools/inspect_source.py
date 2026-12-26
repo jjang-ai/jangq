@@ -31,11 +31,41 @@ def _sniff_dtype(model_path: Path) -> str:
         return "unknown"
 
 
-def _is_moe(cfg: dict) -> bool:
-    for key in ("num_experts", "n_routed_experts", "num_local_experts"):
-        if cfg.get(key, 0) and int(cfg[key]) > 1:
-            return True
-    return False
+_EXPERT_COUNT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts",
+                      "num_routed_experts", "moe_num_experts")
+
+
+_EXPERT_WIDTH_KEYS = ("moe_intermediate_size", "expert_intermediate_size")
+
+
+def _has_expert_groups(cfg: dict) -> bool:
+    """True if the config lists experts per group. The converter needs one shape for all experts."""
+    return any(isinstance(section.get(key), list) for section in (cfg, cfg.get("text_config") or {})
+               for key in _EXPERT_COUNT_KEYS + _EXPERT_WIDTH_KEYS)
+
+
+def _merge_expert_groups(cfg: dict) -> None:
+    """Turn sizes listed per expert group into one number, in place.
+
+    ERNIE 4.5 VL lists text and vision experts apart, for example 64 of each
+    with widths of 1536 and 512. Add up the counts and average the widths.
+    """
+    for section in (cfg, cfg.get("text_config") or {}):
+        for key in _EXPERT_COUNT_KEYS:
+            if isinstance(section.get(key), list):
+                section[key] = sum(section[key])
+        for key in _EXPERT_WIDTH_KEYS:
+            if isinstance(section.get(key), list):
+                section[key] = sum(section[key]) // max(1, len(section[key]))
+
+
+def _expert_count(cfg: dict) -> int:
+    """Routed experts in the text model, independent of the active top-k."""
+    for section in (cfg, cfg.get("text_config") or {}):
+        for key in _EXPERT_COUNT_KEYS:
+            if section.get(key):
+                return int(section[key])
+    return 0
 
 
 def _total_bytes(model_path: Path) -> int:
@@ -58,6 +88,8 @@ def _find_broken_shard(model_path: Path) -> Path | None:
 
 
 def cmd_inspect_source(args) -> None:
+    from .pipeline.families import _cfg_get
+
     src = Path(args.model)
     cfg_path = src / "config.json"
     if not cfg_path.exists():
@@ -103,13 +135,15 @@ def cmd_inspect_source(args) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
-    model_type = cfg.get("model_type") or cfg.get("text_config", {}).get("model_type", "unknown")
+    model_type = cfg.get("model_type") or (cfg.get("text_config") or {}).get("model_type", "unknown")
+    _merge_expert_groups(cfg)
+    experts = _expert_count(cfg)
     summary = {
         "model_type": model_type,
-        "is_moe": _is_moe(cfg),
-        "num_experts": int(cfg.get("num_experts") or cfg.get("n_routed_experts") or 0),
-        "num_hidden_layers": int(cfg.get("num_hidden_layers", 0)),
-        "hidden_size": int(cfg.get("hidden_size", 0)),
+        "is_moe": experts > 1,
+        "num_experts": experts,
+        "num_hidden_layers": int(_cfg_get(cfg, "num_hidden_layers", "n_layer", "num_layers") or 0),
+        "hidden_size": int(_cfg_get(cfg, "hidden_size", "n_embd", "d_model") or 0),
         "dtype": _sniff_dtype(src),
         "total_bytes": _total_bytes(src),
         "shard_count": len(list(src.glob("*.safetensors"))),
