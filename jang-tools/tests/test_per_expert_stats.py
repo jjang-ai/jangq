@@ -39,14 +39,40 @@ def test_file_for_the_whole_projection_still_wins(tmp_path):
     np.testing.assert_array_equal(_load(tmp_path)[1].H_q.numpy(), _hessian(1))
 
 
-@pytest.mark.parametrize("spec", [{"mode": "jangt", "kbits": 2.0}, {"mode": "jangtq2", "bits": 2}], ids=["jangt", "jangh"])
-def test_per_expert_and_stacked_files_give_the_same_bundle(tmp_path, spec):
+def test_stacked_file_named_after_the_first_expert(tmp_path):
+    save_file({"H": np.stack([_hessian(e) for e in range(EXPERTS)])}, str(tmp_path / f"{MOE}.0.down_proj.safetensors"))
+    stats = _load(tmp_path)
+    for e in range(EXPERTS):
+        np.testing.assert_array_equal(stats[e].H_q.numpy(), _hessian(e))
+
+
+def _source(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     (src / "config.json").write_text(json.dumps({"model_type": "llama", "hidden_size": K, "num_hidden_layers": 1}))
     rng = np.random.default_rng(0)
     w = {f"{MOE}.{e}.down_proj.weight": rng.standard_normal((64, K)).astype(np.float32) for e in range(EXPERTS)}
     save_file(w, str(src / "model.safetensors"))
+    return src, w
+
+
+def test_only_a_later_expert_is_calibrated(tmp_path):
+    src, w = _source(tmp_path)
+    plan = {"tensor_specs": dict.fromkeys(w, {"mode": "jangt", "kbits": 2.0})}
+    stats = tmp_path / "stats"
+    stats.mkdir()
+    file = stats / f"{MOE}.2.down_proj.safetensors"
+    save_file({"H": _hessian(2)}, str(file))
+    convert_model_janght(src, tmp_path / "out", plan, device="cpu", hessian_dir=stats)
+
+    save_file({"H": _hessian(2)[:64, :64]}, str(file))
+    with pytest.raises(ValueError, match="does not fit"):
+        convert_model_janght(src, tmp_path / "out2", plan, device="cpu", hessian_dir=stats)
+
+
+@pytest.mark.parametrize("spec", [{"mode": "jangt", "kbits": 2.0}, {"mode": "jangtq2", "bits": 2}], ids=["jangt", "jangh"])
+def test_per_expert_and_stacked_files_give_the_same_bundle(tmp_path, spec):
+    src, w = _source(tmp_path)
     per_expert, stacked = tmp_path / "per_expert", tmp_path / "stacked"
     per_expert.mkdir(), stacked.mkdir()
     for e in range(EXPERTS):

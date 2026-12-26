@@ -1679,7 +1679,7 @@ def _load_stats_for_tensor(
     if hessian_dir is None or not hessian_dir.is_dir():
         return None
 
-    def _build_from_sf(sf_path: Path, E: int = E) -> Optional[list[Optional[MismatchStats]]]:
+    def _build_from_sf(sf_path: Path, E: int = E, shared: bool = True) -> Optional[list[Optional[MismatchStats]]]:
         with safe_open(str(sf_path), framework="pt", device="cpu") as f:
             keys = set(f.keys())
             if "H_q" in keys:
@@ -1694,7 +1694,7 @@ def _load_stats_for_tensor(
                 nt = max(K * 4, 2048)
             else:
                 return None
-        if hq.ndim == 2 and hq.shape == (K, K):
+        if hq.ndim == 2 and hq.shape == (K, K) and shared:
             st = MismatchStats(H_q=hq, C=c, D=d, num_tokens=nt)
             if sq_scale is not None and sq_scale.shape[0] == K:
                 st = transform_mismatch_stats(st, sq_scale)
@@ -1709,10 +1709,10 @@ def _load_stats_for_tensor(
             return out_l
         return None
 
-    if expert_keys is not None:
-        src_key = out_key  # the first expert's own file must not stand in for all of them
+    # A file named after the first expert may hold the whole stack, but its own (K, K) must not stand in for the others
+    own = _module_stats_files(hessian_dir, src_key, src_key) if expert_keys is not None else []
     for p in _module_stats_files(hessian_dir, out_key, src_key):
-        res = _build_from_sf(p)
+        res = _build_from_sf(p, shared=p not in own)
         if res is not None:
             return res
     if expert_keys is not None:
@@ -1761,6 +1761,7 @@ def _check_calibration_dir(
 
     # (output key, source key, experts, input width) for every projection that can use calibration
     targets: dict[str, tuple[str, int, int]] = {}
+    expert_keys: dict[str, list[str]] = {}  # source key of each stacked expert, by output key
     stack_affine_hy4 = family.family == "hy_v4_flash"
     for k, spec in tensor_specs.items():
         if k not in meta or spec.get("mode") not in ("affine", "jangt", "jangtq2") or spec.get("isolated_ple"):
@@ -1781,6 +1782,7 @@ def _check_calibration_dir(
                 targets[out_key] = (first, n, width)
             else:
                 targets[out_key] = (first, n + 1, width)
+                expert_keys.setdefault(out_key, []).append(k)
             continue
         for out_key, t in _sanitize_key_and_tensor(k, torch.empty(tuple(shape), device="meta"), family):
             targets[out_key] = (k, int(t.shape[0]) if t.ndim == 3 else 1, int(t.shape[-1]))
@@ -1791,15 +1793,20 @@ def _check_calibration_dir(
         role, layer_idx = classify_tensor_role(src_key, family)
         if layer_idx is not None and _reads_mlp_input(role, src_key):
             layers.add(layer_idx)
-        files = _module_stats_files(hessian_dir, out_key, src_key)
-        for p in files:
+        files = {p: [(K, K), (E, K, K)] for p in _module_stats_files(hessian_dir, out_key, src_key)}
+        for key in expert_keys.get(out_key, ()):
+            for p in _module_stats_files(hessian_dir, key, key):
+                files.setdefault(p, [(K, K)]).append((1, K, K))
+        for p, expected in files.items():
             with safe_open(str(p), framework="pt", device="cpu") as f:
                 name = next((n for n in ("H_q", "H") if n in f.keys()), None)
                 if name is None:
                     raise ValueError(f"Calibration file has no 'H_q' or 'H' tensor: {p}")
                 got = tuple(f.get_slice(name).get_shape())
-            if got not in ((K, K), (E, K, K)):
-                raise ValueError(f"Calibration shape {got} does not fit {src_key} (expected {(K, K)} or {(E, K, K)}): {p}")
+            if got not in expected:
+                raise ValueError(
+                    f"Calibration shape {got} does not fit {src_key} (expected {' or '.join(map(str, expected))}): {p}"
+                )
         used += bool(files)
     if used == 0 and not any(
         (hessian_dir / n).exists() for i in layers for n in (f"H_FP8_L{i}.npy", f"H_L{i}.npy", f"H_L{i:02d}.npy")
