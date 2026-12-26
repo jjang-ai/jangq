@@ -1,0 +1,83 @@
+"""Resuming the DSV4.1 converter with another --plan must not keep layers built with the old one."""
+
+import json
+
+import pytest
+
+mx = pytest.importorskip("mlx.core")
+
+from jang_tools.dsv41 import convert_dsv41_jang as conv  # noqa: E402
+
+N_LAYERS = 3
+
+
+class _NoShards:
+    missing: list = []
+    meta: dict = {}
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def keys(self):
+        return []
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    (src / "config.json").write_text(
+        json.dumps({"text_config": {"num_hidden_layers": N_LAYERS, "n_routed_experts": 1}})
+    )
+    built = []
+
+    def fake_layer(shards, layer, plan, pool, n_experts):
+        built.append(layer)
+        bits = {proj: plan[proj][layer] for proj in conv.PROJ.values()}
+        return (
+            {f"layers.{layer}.ffn.experts.{p}.weight": mx.full((2,), b) for p, b in bits.items()},
+            {p: {"bits": b} for p, b in bits.items()},
+        )
+
+    monkeypatch.setattr(conv, "Shards", _NoShards)
+    monkeypatch.setattr(conv, "convert_routed_layer", fake_layer)
+
+    def _run(plan=None, only_layers=None):
+        built.clear()
+        path = None
+        if plan is not None:
+            path = tmp_path / "plan.json"
+            path.write_text(json.dumps(plan))
+        conv.convert(src, dst, path, only_layers)
+        return list(built)
+
+    _run.dst = dst
+    return _run
+
+
+def _check_bundle(dst):
+    """Every shard on disk is in the index and holds the bits that config.json names."""
+    weight_map = json.loads((dst / "model.safetensors.index.json").read_text())["weight_map"]
+    quant = json.loads((dst / "config.json").read_text())["quantization"]
+    assert {p.name for p in dst.glob("*.safetensors")} == set(weight_map.values())
+    for name, file in weight_map.items():
+        assert int(mx.load(str(dst / file))[name][0]) == quant[name[: -len(".weight")]]["bits"]
+
+
+def test_same_plan_keeps_finished_layers(run):
+    assert run(only_layers=[0, 1]) == [0, 1]
+    assert run() == [2]
+    assert run() == []
+    _check_bundle(run.dst)
+
+
+def test_other_plan_rebuilds_only_the_layers_it_changes(run):
+    assert run(only_layers=[0, 1]) == [0, 1]
+    assert run({"down_proj": {"1": 4}}) == [1, 2]
+    _check_bundle(run.dst)
+
+
+def test_other_plan_on_a_finished_bundle(run):
+    run()
+    assert run({"gate_proj": {"2": 4}}) == [2]
+    _check_bundle(run.dst)
