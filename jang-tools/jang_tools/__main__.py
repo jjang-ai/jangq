@@ -336,6 +336,11 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
     print(f"  Resident size:    {res['resident_gib']:.3f} GiB  (disk total: {res['total_disk_gib']:.3f} GiB, {res['num_shards']} shards)")
     print(f"  JANGT rates:      {res['jangt_rates']}  |  JANGH widths: {res['jangh_widths']}")
     print(f"  Methods:          {res.get('methods', {})}")
+    if getattr(args, "hessians", None):
+        missed = res["uncalibrated_modules"]
+        print(f"  Calibrated:       {res['calibrated_modules']} modules, {len(missed)} without calibration")
+        for name in missed[:5]:
+            print(f"    not calibrated: {name}")
     mi8 = res.get("mac_int8") or {}
     if mi8:
         print(
