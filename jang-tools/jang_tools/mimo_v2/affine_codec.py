@@ -53,6 +53,8 @@ def quantize_minmax_affine(
     positive_scale = ((maxv - minv) / float(levels)).clamp_min(1e-7)
     minmax_codes = torch.round((x - minv) / positive_scale).clamp_(0, levels).to(torch.int64)
     mlx_codes = levels - minmax_codes
+    # Constant groups already store their value in the bias.
+    mlx_codes.masked_fill_(minv == maxv, 0)
 
     qweight = _pack_codes_lsb(mlx_codes, bits=bits, group_size=group_size)
     qweight = qweight.reshape(rows, (cols // group_size) * ((group_size * bits) // 32))
