@@ -1035,6 +1035,35 @@ def _get_v2_weight_files(path: Path) -> list[Path]:
     return files
 
 
+def _bundle_weight_files(path: Path, *, mlx_lm=False, pattern="model*.safetensors") -> list[Path]:
+    """Resolve the same weights for model construction and final hydration."""
+    if (path / "model.safetensors.index.json").is_file():
+        files = _get_v2_weight_files(path)
+        if mlx_lm:
+            # load_model(strict=False) opens every model*.safetensors itself.
+            extra = set(path.glob(pattern)) - set(files)
+            if extra:
+                raise ValueError(f"Unindexed model shard: {min(extra).name}")
+    else:
+        files = sorted(path.glob(pattern))
+        # Check both zero- and one-based numbering. Non-model sidecars
+        # such as Inkling2's mtp.safetensors are outside this count.
+        import re
+        models = [f.name for f in files if f.name.startswith("model")]
+        parts = [re.fullmatch(r"model(?:\.safetensors)?-(\d+)-of-(\d+)\.safetensors", name)
+                 for name in models]
+        if any(parts):
+            count = len(models)
+            ids = sorted(int(m[1]) for m in parts if m and int(m[2]) == count)
+            if ids != list(range(count)) and ids != list(range(1, count + 1)):
+                raise ValueError("Incomplete or mixed model shards")
+        elif "model.safetensors" in models and len(models) > 1:
+            raise ValueError("Both single and sharded model weights found")
+    if not files:
+        raise FileNotFoundError(f"No model weights found in {path}")
+    return files
+
+
 # ─── Public API ──────────────────────────────────────────────────────
 
 

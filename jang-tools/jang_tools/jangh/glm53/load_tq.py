@@ -4,7 +4,6 @@ Routed experts -> TQSwitchGLU (fused kernels); other modules quantized per the b
 (affine 8-bit g64 / mxfp8 g32). Fails closed on any missing or unexpected tensor (strict load)."""
 from __future__ import annotations
 
-import glob
 import json
 import re
 import sys
@@ -13,6 +12,8 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+
+from jang_tools.loader import _bundle_weight_files
 
 
 from jang_tools.glm5_next.modeling import Glm5Args, Glm5NextForCausalLM  # noqa: E402
@@ -63,8 +64,8 @@ def load_tq_bundle(bundle_dir: str, verbose: bool = True):
         return {"group_size": spec["group_size"], "bits": spec["bits"], "mode": spec.get("mode", "affine")}
     nn.quantize(model, class_predicate=pred)
     weights = {}
-    for f in sorted(glob.glob(str(d / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in _bundle_weight_files(d):
+        weights.update(mx.load(str(f)))
     L = args.num_hidden_layers
     weights = {k: (v.astype(mx.float32) if any(k.endswith(s) for s in FP32_SUFFIXES) else v) for k, v in weights.items()
                if not k.startswith("visual.") and ".self_attn.indexer." not in k and not re.match(rf"model\.layers\.{L}\.", k)}

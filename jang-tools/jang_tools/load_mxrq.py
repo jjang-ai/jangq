@@ -8,6 +8,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from pathlib import Path
 
+from jang_tools.loader import _bundle_weight_files
 from jang_tools.turboquant.codebook import compute_codebook
 from jang_tools.turboquant.rotation import generate_random_signs, hadamard_inverse
 from jang_tools.turboquant.givens import generate_givens_rotations, givens_inverse
@@ -70,11 +71,8 @@ def load_mxtq_model(model_path, skip_params_eval=False):
     if "quantization" not in model_config:
         model_config["quantization"] = {"group_size": 64, "bits": 2}
 
+    weight_files = _bundle_weight_files(model_path, mlx_lm=True)
     model, model_config = _load_skeleton(model_path, lazy=True, strict=False, model_config=model_config)
-
-    weight_files = sorted(model_path.glob("model-*.safetensors"))
-    if not weight_files:
-        weight_files = sorted(model_path.glob("model.safetensors-*.safetensors"))
 
     print(f"  {len(weight_files)} shards", flush=True)
 

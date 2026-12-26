@@ -15,7 +15,6 @@ Usage:
 
 from __future__ import annotations
 
-import glob
 import json
 import time
 from pathlib import Path
@@ -25,6 +24,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_unflatten
 
+from jang_tools.loader import _bundle_weight_files
 from .model import Model, ModelArgs
 
 
@@ -150,10 +150,10 @@ def load_inkling(bundle: str | Path, verbose: bool = True,
     # be released — enough to exceed a 137 GB box. Per-shard keeps the peak near
     # one shard plus the running model.
     weights: dict[str, mx.array] = {}
-    shards = sorted(glob.glob(str(bundle / "*.safetensors")))
+    shards = _bundle_weight_files(bundle, pattern="*.safetensors")
     n_raw = 0
     for i, shard in enumerate(shards):
-        raw = mx.load(shard)
+        raw = mx.load(str(shard))
         n_raw += len(raw)
         part = model.sanitize(raw)
         mx.eval(list(part.values()))     # materialize slices, release the parents

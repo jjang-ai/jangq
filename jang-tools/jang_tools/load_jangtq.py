@@ -44,6 +44,7 @@ from pathlib import Path
 import mlx.core as mx
 import mlx.nn as nn
 
+from jang_tools.loader import _bundle_weight_files
 from jang_tools.ssm_layout import sanitize_grouped_conv1d_layout
 from jang_tools.turboquant.tq_kernel import TurboQuantLinear, TurboQuantSwitchLinear
 
@@ -178,6 +179,7 @@ def load_jangtq_model(model_path, skip_params_eval=False):
     if "quantization" not in model_config:
         model_config["quantization"] = {"group_size": 64, "bits": 2}
 
+    weight_files = _bundle_weight_files(model_path, mlx_lm=True)
     model, model_config = _load_skeleton(
         model_path, lazy=True, strict=False, model_config=model_config
     )
@@ -188,6 +190,7 @@ def load_jangtq_model(model_path, skip_params_eval=False):
         mxtq_seed=mxtq_seed,
         mxtq_bits_map=mxtq_bits_map,
         model_config=model_config,
+        weight_files=weight_files,
         skip_params_eval=skip_params_eval,
     )
 
@@ -487,7 +490,7 @@ def _hydrate_dsv4_jangtq_streaming(
     from safetensors import safe_open
     import mlx.core as mx
 
-    weight_files = sorted(model_path.glob("model-*.safetensors"))
+    weight_files = _bundle_weight_files(model_path)
 
     # JANGTQ-PRESTACK STANDARD detection: if the bundle ships routed-expert
     # tensors pre-stacked under `{prefix}.{ffn|mlp|block_sparse_moe}.switch_mlp.{proj}`,
@@ -820,7 +823,7 @@ def _hydrate_dsv4_jangtq_streaming(
 
 
 def _hydrate_jangtq_model(model, model_path, mxtq_seed, mxtq_bits_map,
-                          model_config, skip_params_eval=False):
+                          model_config, skip_params_eval=False, weight_files=None):
     """Apply JANGTQ TQ replacement, weight load, and runtime patches in-place.
 
     Shared by `load_jangtq_model` (LLM-only) and `load_jangtq_vlm.load_jangtq_vlm_model`
@@ -828,7 +831,8 @@ def _hydrate_jangtq_model(model, model_path, mxtq_seed, mxtq_bits_map,
     LLM path) the tokenizer/processor.
     """
     model_path = Path(model_path)
-    weight_files = sorted(model_path.glob("model-*.safetensors"))
+    if weight_files is None:
+        weight_files = _bundle_weight_files(model_path)
     print(f"  {len(weight_files)} shards", flush=True)
 
     _model_type = (

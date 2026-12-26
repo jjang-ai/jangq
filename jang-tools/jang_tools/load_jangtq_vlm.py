@@ -14,6 +14,8 @@ from typing import Tuple
 import mlx.core as mx
 import mlx.nn as nn
 
+from jang_tools.loader import _bundle_weight_files
+
 # We import the heavy lifters from load_jangtq so behavior stays in one place.
 # Anything that touches model internals (TQ replacement, SwitchGLU monkey
 # patch, router compile, MLA-bits fix, P18 QKV fusion, _fix_quantized_bits)
@@ -286,7 +288,7 @@ def _mlx_vlm_skeleton(model_path: Path):
     quantization = config.get("quantization")
     if quantization is not None:
         from safetensors import safe_open
-        weight_files = sorted(model_path.glob("model-*.safetensors"))
+        weight_files = _bundle_weight_files(model_path)
         # Cheap weight-key index — just enumerate keys, don't materialize tensors.
         weight_keys = set()
         for wf in weight_files:

@@ -14,7 +14,6 @@ Usage:
 
 from __future__ import annotations
 
-import glob
 import json
 import time
 from pathlib import Path
@@ -23,6 +22,8 @@ from typing import Any, Optional
 import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_unflatten
+
+from jang_tools.loader import _bundle_weight_files
 
 MXFP8_BLOCK = 32
 
@@ -245,10 +246,14 @@ def load_inkling2(bundle: str | Path, verbose: bool = True, dtype: mx.Dtype = mx
 
     # Sanitize per shard (each MXFP8 weight/scale pair lives in one shard).
     weights: dict[str, mx.array] = {}
-    shards = sorted(glob.glob(str(bundle / "*.safetensors")))
+    shards = _bundle_weight_files(bundle, pattern="*.safetensors")
+    # Native Mini drafter weights may ship separately from the model index.
+    mtp = bundle / "mtp.safetensors"
+    if load_drafter and mtp.is_file() and mtp not in shards:
+        shards.append(mtp)
     import re as _re
     for i, shard in enumerate(shards):
-        raw = mx.load(shard)
+        raw = mx.load(str(shard))
         if not load_drafter:
             raw = {k: v for k, v in raw.items() if not is_drafter_key(k)}
         # Sanitize one decoder layer at a time so dequantized experts (and their

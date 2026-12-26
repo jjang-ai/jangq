@@ -8,7 +8,6 @@ the existing text decoder.
 
 from __future__ import annotations
 
-import glob
 import json
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 import mlx.core as mx
 import mlx.nn as nn
 
+from jang_tools.loader import _bundle_weight_files
 from .config import ModelConfig
 from .model import Model
 
@@ -27,8 +27,8 @@ def load_vlm(bundle: str | Path):
     model = Model(model_config)
 
     weights: dict[str, mx.array] = {}
-    for f in sorted(glob.glob(str(bundle / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in _bundle_weight_files(bundle):
+        weights.update(mx.load(str(f)))
     weights = model.sanitize(weights)
 
     quantization = config.get("quantization")
