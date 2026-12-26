@@ -36,6 +36,34 @@ DEFAULT_DOMAINS = {
 EFFORT = {"low": 50, "high": 75, "max": 100}
 
 
+def load_partial(path: Path) -> dict[int, dict]:
+    """Finished rows by `_ord`. A row torn by a kill is also dropped from the file, or the next row
+    would be appended to the torn one and be unreadable too."""
+    if not path.exists():
+        return {}
+    raw = path.read_bytes()
+    rows, good = {}, []
+    for line in raw.splitlines(keepends=True):
+        try:
+            row = json.loads(line.decode("utf-8"))
+            rows[row["_ord"]] = row
+        except UnicodeDecodeError as exc:
+            try:
+                json.loads(line.decode("latin-1"))
+            except ValueError:
+                continue  # torn inside a character
+            # A whole row in the system's own encoding (written on Windows before this was fixed): don't drop it
+            raise ValueError(f"{path} is not UTF-8. Convert it to UTF-8 to resume.") from exc
+        except (ValueError, KeyError):
+            continue
+        good.append(line if line.endswith(b"\n") else line + b"\n")
+    if b"".join(good) != raw:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(b"".join(good))
+        tmp.replace(path)
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", required=True)
@@ -60,7 +88,7 @@ def main():
     domains = set(a.domains.split(",")) if a.domains else DEFAULT_DOMAINS
     mx.random.seed(a.seed)
 
-    rows = [json.loads(l) for l in open(a.rows)]
+    rows = [json.loads(l) for l in open(a.rows, encoding="utf-8")]
     rows = [r for r in rows if r["domain"] in domains and r.get("n_tok_prompt", 0) <= a.max_prompt]
     if a.limit:
         rows = rows[: a.limit]
@@ -71,16 +99,7 @@ def main():
     # only loses the rows still in flight. On restart we skip rows already in partial.
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     partial = Path(str(a.out) + ".partial")
-    done_ords = set()
-    if partial.exists():
-        for l in open(partial):
-            l = l.strip()
-            if not l:
-                continue
-            try:
-                done_ords.add(json.loads(l)["_ord"])
-            except (ValueError, KeyError):  # a torn last line from an interrupted run is skipped
-                continue
+    done_ords = set(load_partial(partial))
     todo = [r for r in rows if r["_ord"] not in done_ords]
     if done_ords:
         print(f"resume: {len(done_ords)} rows already in {partial.name}; {len(todo)} remaining", flush=True)
@@ -108,7 +127,7 @@ def main():
     results = {id(r): copy.deepcopy(r) for r in todo}
     for r in todo:
         results[id(r)]["gen"] = {"domain": r["domain"], "effort": r["effort"], "kind": r["kind"], "turns": []}
-    pf = open(partial, "a")  # append; resume preserves earlier rows
+    pf = open(partial, "a", encoding="utf-8")  # append; resume preserves earlier rows
     for b in range(0, len(jobs), a.batch):
         chunk = jobs[b : b + a.batch]
         sess, texts, active = [], [], []
@@ -151,14 +170,9 @@ def main():
     pf.close()
 
     # Assemble the final file from the partial, in stable row order.
-    by_ord = {}
-    for l in open(partial):
-        l = l.strip()
-        if l:
-            r = json.loads(l)
-            by_ord[r["_ord"]] = r
+    by_ord = load_partial(partial)
     out_rows = [by_ord[r["_ord"]] for r in rows if r["_ord"] in by_ord]
-    with open(a.out, "w") as f:
+    with open(a.out, "w", encoding="utf-8") as f:
         for r in out_rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     empty = sum(not any(t["reason_chars"] for t in r["gen"]["turns"]) for r in out_rows)
