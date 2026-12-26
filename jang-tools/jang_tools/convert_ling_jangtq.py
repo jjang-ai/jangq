@@ -45,6 +45,7 @@ progress = ProgressEmitter(
     quiet_text=_args.quiet_text,
 )
 
+from jang_tools.run_settings import begin_run, end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
 
@@ -209,6 +210,11 @@ try:
             flush_shard()
 
     # === Resume support ===
+    begin_run(
+        OUT,
+        {"source": str(SRC.resolve()), "profile": PROFILE, "seed": SEED},
+        has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
+    )
     done_keys = set()
     existing_shards = sorted(OUT.glob("model-*-of-XXXXX.safetensors"))
     if existing_shards:
@@ -331,6 +337,7 @@ try:
         if old.exists():
             old.rename(new)
     shard_map = {k: v.replace("XXXXX", f"{shard_idx:05d}") for k, v in shard_map.items()}
+    end_run(OUT)
 
     # === Index ===
     # Compute total_size from on-disk shard files (shard_tensors is empty after
