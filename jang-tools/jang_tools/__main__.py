@@ -22,9 +22,29 @@ BANNER = f"""
 """
 
 
+def _print_v2_summary(summary):
+    print(f"  Format: {summary['format_name']}")
+    if summary["whole_model_bpw"] is not None:
+        print(f"  Whole-model bits per weight: {summary['whole_model_bpw']}")
+    print(f"  Shards: {summary['shards']}, tensors: {summary['tensors']:,}")
+    for kind, count in summary["quantized_modules"].items():
+        print(f"  {kind} modules: {count:,}")
+    print(f"  Size: {summary['tensor_gib']} GiB")
+
+
 def cmd_inspect(args):
     """Inspect a JANG model — show bit allocation, quality metrics, size."""
-    from .format.reader import load_jang_model
+    from .format.reader import is_jang_model, load_jang_model
+    from .format.v2_check import check_v2_bundle, is_v2_bundle
+
+    if is_jang_model(args.model) and is_v2_bundle(args.model):
+        summary, problems = check_v2_bundle(args.model)
+        print(f"\n  Model: {args.model}")
+        _print_v2_summary(summary)
+        for problem in problems:
+            print(f"  WARNING: {problem}")
+        print()
+        return
 
     model = load_jang_model(args.model)
     summary = model.summary()
@@ -55,6 +75,7 @@ def cmd_inspect(args):
 def cmd_validate(args):
     """Validate a JANG model directory."""
     from .format.reader import is_jang_model, load_jang_model
+    from .format.v2_check import check_v2_bundle, is_v2_bundle
 
     path = args.model
     if not is_jang_model(path):
@@ -62,6 +83,15 @@ def cmd_validate(args):
         sys.exit(1)
 
     try:
+        if is_v2_bundle(path):
+            summary, problems = check_v2_bundle(path)
+            if problems:
+                for problem in problems:
+                    print(f"  ERROR: {problem}")
+                sys.exit(1)
+            print(f"  VALID: {path}")
+            _print_v2_summary(summary)
+            return
         model = load_jang_model(path)
         summary = model.summary()
         print(f"  VALID: {path}")
