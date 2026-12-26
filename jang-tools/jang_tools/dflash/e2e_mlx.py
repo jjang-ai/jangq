@@ -37,7 +37,7 @@ model.model.embed_tokens = model.model.embedding
 def load_q8(src_bf16, q8):
     d = D.load_draft(src_bf16)                   # module skeleton + config from the reference loader
     with open(f"{q8}/config.json") as _fh:
-    cfg = json.load(_fh)["quantization"]
+        cfg = json.load(_fh)["quantization"]
     w = mx.load(f"{q8}/model.safetensors")
     for name in ("predecessor_codebook", "successor_codebook"):
         w[f"candidate_selector.{name}.weight"] = w.pop(f"candidate_selector.{name}")
