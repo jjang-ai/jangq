@@ -167,7 +167,23 @@ def write_jang_v2_model(
 
     # Rename all shard files with correct total count
     n_total_shards = preflushed_count + len(shards)
+    owned = set(weight_map.values())
     for old_path in sorted(output_dir.glob("model-*-of-NNNNN.safetensors")):
+        if old_path.name not in owned:
+            # Glob-based loaders also open unindexed shards. Reserve a fresh name
+            # exclusively so a retry never overwrites an earlier leftover.
+            number = 0
+            while True:
+                suffix = f".{number}" if number else ""
+                leftover = old_path.with_name(f"{old_path.name}{suffix}.leftover")
+                try:
+                    leftover.touch(exist_ok=False)
+                    break
+                except FileExistsError:
+                    number += 1
+            old_path.replace(leftover)
+            print(f"  WARNING: Saved unrelated unfinished shard as {leftover.name}")
+            continue
         new_name = old_path.name.replace("NNNNN", f"{n_total_shards:05d}")
         new_path = old_path.parent / new_name
         old_path.rename(new_path)
