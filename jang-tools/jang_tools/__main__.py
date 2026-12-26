@@ -148,7 +148,7 @@ def cmd_upgrade(args):
 
     if _is_v2_model(path):
         print(f"  Already v2 format — loads instantly via mx.load() mmap")
-        sys.exit(0)
+        return
 
     upgrade_v1_to_v2(path)
 
@@ -499,7 +499,7 @@ def cmd_convert(args):
         mac_int8_opt=args.mac_int8,
         page_align=args.page_align,
         block_size=block_size,
-        force_dtype=args.force_dtype,
+        force_dtype="bf16" if args.force_dtype == "bfloat16" else args.force_dtype,
         apply_mlp_asymmetry=not args.no_mlp_asymmetry_floor,
         expert_prune_keep=args.expert_prune_keep,
         expert_prune_map=args.expert_prune_map,
@@ -565,7 +565,7 @@ def main():
                           help="Quantization group size in weights per block. 0 = auto (default). "
                                "Typical values: 32, 64, 128. Large-expert MoE models (150+) auto-pick "
                                "128 unless this flag overrides.")
-    p_convert.add_argument("--force-dtype", choices=["bf16", "fp16", "fp8"], default=None,
+    p_convert.add_argument("--force-dtype", choices=["bf16", "bfloat16", "fp16", "fp8"], default=None,
                           help="Treat source tensors as this dtype during load. Overrides the per-tensor "
                                "safetensors-header sniff. Useful when the header is stripped or mislabeled. "
                                "Default: auto-detect per tensor.")

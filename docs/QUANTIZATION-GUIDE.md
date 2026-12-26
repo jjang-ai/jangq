@@ -48,19 +48,19 @@ Choose the format based on architecture, target size (bpw), and target runtime:
 export MLX_ENABLE_TF32=0
 
 # 1. Inspect source architecture and recommended profiles
-jang recommend /path/to/source-model
+jang recommend --model /path/to/source-model
 
-# 2. (Optional, recommended for <= 4-bit) Capture activation / imatrix statistics
+# 2. (Optional) Export a weight-only importance matrix for separate analysis.
+#    Profile conversions read the source weights directly.
 jang calibrate /path/to/source-model --output calib.safetensors
 
 # 3. Convert with mixed-precision profile (e.g. JANG_2L, JANG_3M, JANG_4M, JANG_6M, JANG_8M)
 jang convert /path/to/source-model \
   --profile JANG_4M \
-  --imatrix calib.safetensors \
   --output /path/to/output-JANG_4M
 
-# 4. Inspect resulting bundle metadata and per-tensor bit allocation
-jang info /path/to/output-JANG_4M
+# 4. Inspect the bundle format, tensor counts and size
+jang inspect /path/to/output-JANG_4M
 ```
 
 For model families with AWQ norm folding + Hessian GPTQ (such as Nanbeige, Spark-X2.5, MiniCPM5, K2-Horizon, Kolibri-1, Gemma-4, MiMo-V2.6, Qwen4):
