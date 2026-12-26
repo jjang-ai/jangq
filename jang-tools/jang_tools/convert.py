@@ -1677,6 +1677,7 @@ def convert_model(
                     _gptq_hinv = convert_model._gptq_hinv_cache[_hinv_cache_key]
 
         # --- Quantize via mx.quantize() or GPTQ → MLX-native uint32 output ---
+        mx = None
         try:
             # Per-tensor group_size: router/gate gets gs=64, experts get model default
             tensor_gs = _get_tensor_group_size(tensor_name, block_size, num_experts)
@@ -1810,10 +1811,13 @@ def convert_model(
         except (ImportError, ValueError) as _exc:
             # Fallback: RTN quantization → convert to uint32 shaped
             if isinstance(_exc, ImportError):
-                if hadamard:
+                if hadamard and mx is None:
                     raise ImportError("Hadamard rotation needs MLX: pip install 'jang[mlx]'") from _exc
-                print(f"  WARNING: mlx not available for {tensor_name}, using RTN fallback (lower quality)")
-                print(f"           Install mlx for best results: pip install 'jang[mlx]'")
+                if mx is None:
+                    print(f"  WARNING: mlx not available for {tensor_name}, using RTN fallback (lower quality)")
+                    print(f"           Install mlx for best results: pip install 'jang[mlx]'")
+                else:
+                    print(f"  WARNING: {_exc} ({tensor_name}), using RTN fallback (lower quality)")
             from .quantize import quantize_tensor
             _fallback_alloc = np.full(weights.size // tensor_gs, bits, dtype=np.uint8)
             qt = quantize_tensor(weights.reshape(-1, weights.shape[-1]) if is_3d else weights,
