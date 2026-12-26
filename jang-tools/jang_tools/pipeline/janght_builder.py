@@ -1663,12 +1663,14 @@ def _load_stats_for_tensor(
     sq_scale: Optional[np.ndarray] = None,
     *,
     role: str,
+    expert_keys: Optional[Sequence[str]] = None,
 ) -> Optional[list[Optional[MismatchStats]]]:
     """Load optional per-module / per-layer Hessian or dual-activation mismatch stats from disk.
 
     Recognizes:
       1. ``<hessian_dir>/<mod>.safetensors`` with ``H_q`` (and optional ``C``, ``D``, ``num_tokens``)
-         or ``H``.
+         or ``H``. For stacked experts either one file for the whole projection, or one per expert
+         (``expert_keys``, the source key of each expert). An expert without a file stays uncalibrated.
       2. ``<hessian_dir>/H_FP8_L<layer>.npy`` or ``<hessian_dir>/H_L<layer>.npy`` (shape ``(K, K)``),
          covariance of the MLP input, so used for gate/up projections only. Attention reads a different
          activation of the same width and ``down_proj`` reads the MLP's inner activation.
@@ -1677,7 +1679,7 @@ def _load_stats_for_tensor(
     if hessian_dir is None or not hessian_dir.is_dir():
         return None
 
-    def _build_from_sf(sf_path: Path) -> Optional[list[Optional[MismatchStats]]]:
+    def _build_from_sf(sf_path: Path, E: int = E) -> Optional[list[Optional[MismatchStats]]]:
         with safe_open(str(sf_path), framework="pt", device="cpu") as f:
             keys = set(f.keys())
             if "H_q" in keys:
@@ -1707,10 +1709,19 @@ def _load_stats_for_tensor(
             return out_l
         return None
 
+    if expert_keys is not None:
+        src_key = out_key  # the first expert's own file must not stand in for all of them
     for p in _module_stats_files(hessian_dir, out_key, src_key):
         res = _build_from_sf(p)
         if res is not None:
             return res
+    if expert_keys is not None:
+        per_expert: list[Optional[MismatchStats]] = []
+        for key in expert_keys:
+            found = (_build_from_sf(p, 1) for p in _module_stats_files(hessian_dir, key, key))
+            per_expert.append(next((st[0] for st in found if st), None))
+        if any(st is not None for st in per_expert):
+            return per_expert
 
     if layer_idx is not None and _reads_mlp_input(role, src_key):
         for pat in (f"H_FP8_L{layer_idx}.npy", f"H_L{layer_idx}.npy", f"H_L{layer_idx:02d}.npy"):
@@ -2098,10 +2109,11 @@ def convert_model_janght(
     uncalibrated_modules: list[str] = []
 
     def _stats_for(
-        out_key: str, src_key: str, role: str, layer_idx: Optional[int], wt: torch.Tensor, eff_sq: Optional[np.ndarray]
+        out_key: str, src_key: str, role: str, layer_idx: Optional[int], wt: torch.Tensor, eff_sq: Optional[np.ndarray],
+        expert_keys: Optional[Sequence[str]],
     ) -> Optional[list[Optional[MismatchStats]]]:
         E_t = wt.shape[0] if wt.ndim == 3 else 1
-        st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq, role=role)
+        st_l = _load_stats_for_tensor(hdir, out_key, src_key, layer_idx, E_t, int(wt.shape[-1]), eff_sq, role=role, expert_keys=expert_keys)
         (calibrated_modules if st_l else uncalibrated_modules).append(out_key.removesuffix(".weight"))
         return st_l
 
@@ -2120,6 +2132,7 @@ def convert_model_janght(
         is_ple_section: bool,
         eff_sq: Optional[np.ndarray] = None,
         native_meta: Optional[dict[str, Any]] = None,
+        expert_keys: Optional[Sequence[str]] = None,
     ) -> None:
         nonlocal resident_quant_bytes, ple_quant_bytes, drafter_quant_bytes, nax_proj_total, nax_proj_aligned
         before = writer.total_tensor_bytes
@@ -2176,8 +2189,8 @@ def convert_model_janght(
             kbits = normalize_rate(spec["kbits"])
             n_out = int(spec.get("max_outliers", 0))
             use_cs = bool(spec.get("use_col_scale", False))
-            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
-            h_l = [s.H_q for s in st_l] if st_l else None
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq, expert_keys)
+            h_l = [s.H_q if s is not None else None for s in st_l] if st_l else None
             group = _gate_up_group(base)
             enc = encode_tensor_jangt_torch(
                 wt,
@@ -2212,7 +2225,7 @@ def convert_model_janght(
                 formats_int8_direct.add("jangt")
         elif mode == "jangtq2":
             bits = int(spec["bits"])
-            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq, expert_keys)
             pk, sc, rep = encode_tensor_jangh_torch(
                 wt, bits=bits, stats_list=st_l, unit_gain=unit_gain, device=dev
             )
@@ -2232,7 +2245,7 @@ def convert_model_janght(
             gs = int(spec.get("group_size", 64))
             if wt.shape[-1] % gs != 0:
                 gs = 32
-            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq)
+            st_l = _stats_for(out_key, src_key, role, layer_idx, wt, eff_sq, expert_keys)
             # SSD PLE n-gram tables are 20B+ lookup rows (not GEMM layers): use fast RTN
             # matching qwen4_exp/convert.py when no Hessians are provided.
             eff_mse_clip = False if (role == "ple_table" and st_l is None) else use_mse_clip
@@ -2329,6 +2342,7 @@ def convert_model_janght(
                             role=role,
                             layer_idx=layer_idx,
                             is_ple_section=is_ple_section,
+                            expert_keys=[k for _, k in g_items],
                         )
                         del fused
                         emitted_prefixes.add((prefix, "gate_proj"))
@@ -2352,6 +2366,7 @@ def convert_model_janght(
                 role=role,
                 layer_idx=layer_idx,
                 is_ple_section=is_ple_section,
+                expert_keys=[k for _, k in items],
             )
             del stacked
             processed_keys_count += len(items)
