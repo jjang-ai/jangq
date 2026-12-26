@@ -51,6 +51,7 @@ from ..output_dir import refuse_old_shards
 from ..pipeline.janght_builder import (
     COPY_ROOT_FILES,
     SIDECAR_SUBDIRS,
+    _pick_shared_signs,
     encode_tensor_jangh_torch,
     encode_tensor_jangt_torch,
     jangtq_v2_header,
@@ -279,6 +280,27 @@ def _extract_layer_idx(name: str) -> int:
     return 0
 
 
+def _gate_signs(up_name: str, weights: dict, bit_map: dict, device: torch.device) -> np.ndarray | None:
+    """The ``jt_su`` of the gate next to an up projection, or None if there is no such JANGT gate.
+
+    Runtimes rotate the MLP input once, with the gate's signs, for both projections. They are picked again
+    from the gate's weight, because the gate itself may belong to another segment.
+    """
+    prefix, _, leaf = up_name.removesuffix(".weight").rpartition(".")
+    if leaf != "up_proj":
+        return None
+    gate_name = f"{prefix}.gate_proj.weight"
+    gate = weights.get(gate_name)
+    if gate is None or not quantizable(gate_name, gate):
+        return None
+    spec = match_spec(gate_name, bit_map)
+    if not isinstance(spec, dict) or spec.get("mode") != "jangt":
+        return None
+    w3 = torch.from_numpy(np.asarray(gate.astype(mx.float32)))
+    w3 = w3 if w3.ndim == 3 else w3.unsqueeze(0)
+    return _pick_shared_signs(w3, seed=_extract_layer_idx(gate_name), device=device).cpu().numpy()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Convert Qwen4 MoE / Qwen4-Exp checkpoint to JANG / JANGH / JANGHT")
     ap.add_argument("--model", required=True)
@@ -399,7 +421,8 @@ def main():
             if not args.dry_run:
                 wt = torch.from_numpy(np.asarray(w.astype(mx.float32)))
                 enc = encode_tensor_jangt_torch(
-                    wt, kbits=kbits, max_outliers=n_out, seed=_extract_layer_idx(name), device=dev
+                    wt, kbits=kbits, max_outliers=n_out, seed=_extract_layer_idx(name),
+                    signs=_gate_signs(name, weights, bit_map, dev), device=dev
                 )
                 writer.add(base + ".jt_packed", mx.array(enc["jt_packed"]))
                 writer.add(base + ".jt_scale", mx.array(enc["jt_scale"]))
