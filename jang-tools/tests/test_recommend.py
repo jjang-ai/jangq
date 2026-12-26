@@ -65,6 +65,13 @@ def test_estimate_params_moe():
     assert 10 < b < 500
 
 
+def test_estimate_params_uses_expert_width():
+    # DeepSeek V3: 671B parameters, experts of 2048 next to a dense MLP of 18432
+    cfg = {"hidden_size": 7168, "num_hidden_layers": 61, "vocab_size": 129280, "intermediate_size": 18432,
+           "moe_intermediate_size": 2048, "n_routed_experts": 256, "first_k_dense_replace": 3}
+    assert 600 < _estimate_params_billion(cfg) < 750
+
+
 def test_estimate_params_empty_config():
     assert _estimate_params_billion({}) == 0.0
 

@@ -215,22 +215,23 @@ def _estimate_params_billion(cfg: dict) -> float:
     vocab = int(cfg.get("vocab_size", 0) or text_cfg.get("vocab_size", 0) or 0)
     intermediate = int(cfg.get("intermediate_size", 0) or text_cfg.get("intermediate_size", 0) or 4 * hidden)
     num_experts = int(cfg.get("num_experts") or cfg.get("n_routed_experts") or cfg.get("num_local_experts") or 0)
+    # Experts are often much narrower than the dense MLP of the first layers
+    moe_intermediate = int(cfg.get("moe_intermediate_size", 0) or text_cfg.get("moe_intermediate_size", 0) or intermediate)
 
     if hidden == 0 or layers == 0:
         return 0.0
 
     # Attention weights: 4 × hidden²
     attn = 4 * hidden * hidden
-    # MLP weights per expert: 3 × hidden × intermediate (gate + up + down)
-    mlp_per = 3 * hidden * intermediate
-    # MoE: total MLP = mlp_per × num_experts + 1 × (shared MLP if any — rough)
+    # MLP weights: 3 × hidden × intermediate (gate + up + down), once per expert in a MoE layer
+    dense_mlp = 3 * hidden * intermediate
     if num_experts > 1:
-        mlp = mlp_per * num_experts
+        dense_layers = min(int(cfg.get("first_k_dense_replace", 0) or text_cfg.get("first_k_dense_replace", 0) or 0), layers)
+        mlp = 3 * hidden * moe_intermediate * num_experts * (layers - dense_layers) + dense_mlp * dense_layers
     else:
-        mlp = mlp_per
-    per_layer = attn + mlp
+        mlp = dense_mlp * layers
 
-    total = per_layer * layers + 2 * hidden * vocab
+    total = attn * layers + mlp + 2 * hidden * vocab
     return round(total / 1e9, 2)
 
 
