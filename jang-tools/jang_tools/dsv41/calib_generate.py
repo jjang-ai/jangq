@@ -43,13 +43,20 @@ def load_partial(path: Path) -> dict[int, dict]:
         return {}
     raw = path.read_bytes()
     rows, good = {}, []
-    for line in raw.splitlines():
+    for line in raw.splitlines(keepends=True):
         try:
-            row = json.loads(line)
+            row = json.loads(line.decode("utf-8"))
             rows[row["_ord"]] = row
+        except UnicodeDecodeError as exc:
+            try:
+                json.loads(line.decode("latin-1"))
+            except ValueError:
+                continue  # torn inside a character
+            # A whole row in the system's own encoding (written on Windows before this was fixed): don't drop it
+            raise ValueError(f"{path} is not UTF-8. Convert it to UTF-8 to resume.") from exc
         except (ValueError, KeyError):
             continue
-        good.append(line + b"\n")
+        good.append(line if line.endswith(b"\n") else line + b"\n")
     if b"".join(good) != raw:
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_bytes(b"".join(good))
@@ -81,7 +88,7 @@ def main():
     domains = set(a.domains.split(",")) if a.domains else DEFAULT_DOMAINS
     mx.random.seed(a.seed)
 
-    rows = [json.loads(l) for l in open(a.rows)]
+    rows = [json.loads(l) for l in open(a.rows, encoding="utf-8")]
     rows = [r for r in rows if r["domain"] in domains and r.get("n_tok_prompt", 0) <= a.max_prompt]
     if a.limit:
         rows = rows[: a.limit]
@@ -120,7 +127,7 @@ def main():
     results = {id(r): copy.deepcopy(r) for r in todo}
     for r in todo:
         results[id(r)]["gen"] = {"domain": r["domain"], "effort": r["effort"], "kind": r["kind"], "turns": []}
-    pf = open(partial, "a")  # append; resume preserves earlier rows
+    pf = open(partial, "a", encoding="utf-8")  # append; resume preserves earlier rows
     for b in range(0, len(jobs), a.batch):
         chunk = jobs[b : b + a.batch]
         sess, texts, active = [], [], []
@@ -165,7 +172,7 @@ def main():
     # Assemble the final file from the partial, in stable row order.
     by_ord = load_partial(partial)
     out_rows = [by_ord[r["_ord"]] for r in rows if r["_ord"] in by_ord]
-    with open(a.out, "w") as f:
+    with open(a.out, "w", encoding="utf-8") as f:
         for r in out_rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     empty = sum(not any(t["reason_chars"] for t in r["gen"]["turns"]) for r in out_rows)

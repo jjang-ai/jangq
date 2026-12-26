@@ -82,3 +82,22 @@ def test_rerun_after_a_kill_writes_every_row(tmp_path, monkeypatch):
     out.unlink()
     cg.main()
     assert out.read_bytes() == finished
+
+
+def test_legacy_non_utf8_row_is_not_deleted(tmp_path):
+    path = tmp_path / "out.partial"
+    saved = (json.dumps(_row(1, "café"), ensure_ascii=False) + "\r\n").encode("cp1252")
+    path.write_bytes(saved)
+    with pytest.raises(ValueError, match="UTF-8"):
+        cg.load_partial(path)
+    assert path.read_bytes() == saved
+
+
+def test_row_torn_inside_a_character_is_dropped(tmp_path):
+    torn = b'{"_ord":1,"text":"\xc3'
+    path = tmp_path / "out.partial"
+    # at the end, and with the next run's row glued to it
+    for saved in (_line(_row(0)) + torn, _line(_row(0)) + torn + _line(_row(2))):
+        path.write_bytes(saved)
+        assert cg.load_partial(path) == {0: _row(0)}
+        assert path.read_bytes() == _line(_row(0))
