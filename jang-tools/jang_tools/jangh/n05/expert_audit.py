@@ -15,11 +15,11 @@ from jang_tools.jangh.encode import dequant
 from jang_tools.jangh.format import h32, unpack_bitstream
 
 ap = argparse.ArgumentParser(); ap.add_argument("--stage", required=True); ap.add_argument("--out", required=True)
-ap.add_argument("--layers", default="all"); a = ap.parse_args()
+ap.add_argument("--stats", required=True, help="capture stats (held-out rows), as for n05.convert"); ap.add_argument("--layers", default="all"); a = ap.parse_args()
 assert os.environ.get("MLX_ENABLE_TF32") == "0"
 SRC = Path(os.environ["JANGH_SOURCE"])
-A = Args.from_config(json.loads((SRC / "config.json").read_text())); H = json.loads((home / "ref/headers.json").read_text())
-st = mx.load(str(home / "work/stats_final.safetensors"))
+A = Args.from_config(json.loads((SRC / "config.json").read_text())); H = json.loads(Path(os.environ["JANGH_HEADERS"]).read_text())
+st = mx.load(a.stats)
 layers = range(1, 48) if a.layers == "all" else [int(x) for x in a.layers.split(",")]
 res, cache, t0, flagged = {}, {}, time.time(), []
 for L in layers:
