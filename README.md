@@ -171,9 +171,11 @@ See [`docs/QUANTIZATION-GUIDE.md`](docs/QUANTIZATION-GUIDE.md) for the complete 
 # Inspect format contract without loading weights into RAM
 python examples/runtimes/run_example.py /path/to/bundle --inspect-only
 
-# Generate with MLX
+# Generate with MLX for supported text bundles
 python examples/runtimes/run_example.py /path/to/bundle --prompt "Explain mixed-precision quantization."
 ```
+
+Check `text_loader` in the inspection output. For JANGH, JANGT, JANGHT and other bundles without a text loader here, use [a compatible runtime](examples/runtimes/README.md#quick-start). The Python snippet below is for classic JANG text packs with a chat template.
 
 ```python
 from jang_tools.loader import load_jang_model

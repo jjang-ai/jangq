@@ -24,18 +24,20 @@ pip install "jang[mlx]"
 python examples/runtimes/run_example.py /path/to/jang-bundle --prompt "Explain mixed-precision quantization."
 ```
 
-For inspecting a bundle's exact format, tensor bit widths, and runtime contract without loading weights into RAM:
+Inspect the declared format, average bits when recorded and text loader without importing MLX or reading tensors.
 
 ```bash
 python examples/runtimes/run_example.py /path/to/jang-bundle --inspect-only
 ```
 
+The prompt command supports classic JANG text packs, text JANGTQ (Metal for the fused kernels), and unified generic dense packs using only MLX affine weights. If `text_loader` is null, use vMLX or MLX Studio with support for the model and format. The modules below are integration examples. For supported JANGTQ vision models see the [vision example](../../README-USER.md#using-jang-models-in-python).
+
 ## Bundle Detection Order
 
 When integrating JANG into an inference engine, inspect `jang_config.json` (and `config.json`) in this order:
 
-1. **JANGHT / JANGT** — `jang_config.json` contains a `jangt` section (optionally alongside `jangtq2` / `jangh` for mixed JANGHT bundles). Replace routed MoE blocks with `JTMixedSwitchGLU` / `JTSwitchGLU` before calling `nn.quantize()` on the remaining affine layers.
-2. **JANGH (`tq2_*`)** — `jang_config.json` contains `jangtq2` or `jangh` (and shards carry `*.tq2_codes` / `*.tq2_scales`). Validate the contract with `jangh/contract.py`, install routed experts via `jangh/install.py` (and dense projections via `jangh/dense.py`), then load remaining affine layers.
+1. **JANGHT / JANGT** — `jang_config.json` contains a `jangt` section (optionally alongside `jangtq` / `jangtq2` / `jangh` for mixed JANGHT bundles). Replace routed MoE blocks with `JTMixedSwitchGLU` / `JTSwitchGLU` before calling `nn.quantize()` on the remaining affine layers.
+2. **JANGH (`tq2_*`)** — `jang_config.json` or `config.json` contains a `jangtq` codebook section, `jangtq2` or `jangh` (and shards carry `*.tq2_codes` / `*.tq2_scales`). Validate the contract with `jangh/contract.py`, install routed experts via `jangh/install.py` (and dense projections via `jangh/dense.py`), then load remaining affine layers.
 3. **JANGTQ (TurboQuant)** — `jang_config.json` sets `format: "jangtq"` (or `mxtq_bits` is present in `config.json`, supporting both flat integer and per-role dict forms). Dispatch via `loaders/load_jangtq.py` or `loaders/load_jangtq_vlm.py`.
 4. **JANG v2 Affine (+ Hadamard / 1-bit / Ternary)** — standard `model-*.safetensors` with MLX `weight`/`scales`/`biases` tensors at per-tensor mixed bit widths (2–8 bit) and per-tensor group sizes. Infer actual per-tensor bit width from packed `uint32` shape (`bits = weight_cols * 32 / (scales_cols * group_size)`) rather than trusting top-level uniform `config.json["quantization"]["bits"]`.
 
