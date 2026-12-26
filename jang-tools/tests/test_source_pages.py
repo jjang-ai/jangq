@@ -110,16 +110,40 @@ class SourcePages(unittest.TestCase):
         experts = torch.ones(8, 64, 4096, dtype=torch.bfloat16)
         experts[2, 5] = 0
         experts[4] = 0
-        _check_zero_run("mlp.experts.gate_up_proj.weight", experts)
+        # Qwen4 sources have no ".weight" on these names.
+        names = [f"mlp.experts.{p}{w}" for p in ("gate_up_proj", "down_proj") for w in ("", ".weight")]
+        for name in names:
+            _check_zero_run(name, experts)
         experts[6, 9:11].view(-1)[1000:3048] = 0
-        with self.assertRaisesRegex(ValueError, "gate_up_proj"):
-            _check_zero_run("mlp.experts.gate_up_proj.weight", experts)
+        for name in names:
+            with self.subTest(name), self.assertRaisesRegex(ValueError, name):
+                _check_zero_run(name, experts)
         kernels = torch.ones(512, 512, 3, dtype=torch.float32)  # conv1d
         kernels[7] = 0
         _check_zero_run("conv1d.weight", kernels)
         kernels[9].view(-1)[100:1200] = 0
         with self.assertRaisesRegex(ValueError, "conv1d"):
             _check_zero_run("conv1d.weight", kernels)
+
+    def test_hole_from_the_start_of_a_row(self):
+        from jang_tools.pipeline.janght_builder import _check_zero_run
+        name = "mlp.experts.down_proj"
+        for width in (1536, 3584):
+            for size in (4096, 8192, 32768):  # numbers, two bytes each
+                if size % width < 128:
+                    continue
+                w = torch.ones(2, 64, width, dtype=torch.bfloat16)
+                w.view(-1)[5 * width:5 * width + size] = 0
+                with self.subTest(width=width, size=size), self.assertRaisesRegex(ValueError, name):
+                    _check_zero_run(name, w)
+        # Unused rows stay accepted when the rows next to them end or begin with a zero, and a hole after them is still found.
+        w = torch.ones(2, 64, 2048, dtype=torch.bfloat16)
+        w[0, 9:20] = 0
+        w[0, 8, -1] = w[0, 20, 0] = 0
+        _check_zero_run(name, w)
+        w[1].view(-1)[700:2800] = 0
+        with self.assertRaisesRegex(ValueError, name):
+            _check_zero_run(name, w)
 
     def test_zero_ling_draft_norm(self):
         save_file({self.norm: torch.zeros(4096, dtype=torch.bfloat16)}, self.draft)

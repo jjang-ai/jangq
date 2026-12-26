@@ -299,7 +299,10 @@ def _find_sibling_input_scale_key(name: str, all_keys: Mapping[str, Any]) -> Opt
 
 def _check_zero_run(name: str, t: torch.Tensor, *, ling_draft: bool = False) -> None:
     """Check raw dense source weights, never quantized codes, scales or bias padding."""
-    if not name.endswith(".weight") or t.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+    # Qwen4 and Hy4.1 stack their routed experts under names without ".weight".
+    if not name.endswith((".weight", ".experts.gate_up_proj", ".experts.down_proj")):
+        return
+    if t.dtype not in (torch.bfloat16, torch.float16, torch.float32):
         return
     norm = t.ndim == 1 and "norm" in name.lower()
     # A missing page can cross a short norm. Probe half a block apart so an
@@ -310,16 +313,29 @@ def _check_zero_run(name: str, t: torch.Tensor, *, ling_draft: bool = False) -> 
     data = t.view(torch.uint8).numpy().reshape(-1)
     stride = block // 2
     probes = np.ndarray((len(data) // stride,), np.uint64, buffer=data, strides=(stride,))
+    end = 0
     for i in np.flatnonzero(probes == 0):
+        if i * stride < end:
+            continue
         start = max(0, (int(i) - 1) * stride)
         at = data[start:start + 2 * block].tobytes().find(bytes(block))
         if at < 0:
             continue
+        begin = start + at
+        end = begin + block
+        while end < len(data):
+            rest = np.flatnonzero(data[end:end + (1 << 20)])
+            if len(rest):
+                end += int(rest[0])
+                break
+            end = min(end + (1 << 20), len(data))
         # Whole rows of zeros are normal, such as the words a tokenizer does not use. A hole begins or ends inside a row.
         if t.ndim > 1:
             row = t.shape[-1] * t.element_size()  # also in stacked experts [E, N, K]
-            first, last = (start + at) // row, (start + at + block - 1) // row
-            if not data[first * row:(last + 1) * row].any():
+            first, last = -(-begin // row), end // row  # whole rows inside the run
+            # The rows next to them can end or begin with a few zeros of their own.
+            few = min(256, max(8, row // 8))
+            if first < last and first * row - begin < few and end - last * row < few:
                 continue
         # Entire zero tensors can be intentional (including zero-centered norms).
         # Ling DSpark's multiplicative layer norms are not zero-centered.
