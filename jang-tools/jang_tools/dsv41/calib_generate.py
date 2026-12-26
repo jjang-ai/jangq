@@ -36,6 +36,27 @@ DEFAULT_DOMAINS = {
 EFFORT = {"low": 50, "high": 75, "max": 100}
 
 
+def load_partial(path: Path) -> dict[int, dict]:
+    """Finished rows by `_ord`. A row torn by a kill is also dropped from the file, or the next row
+    would be appended to the torn one and be unreadable too."""
+    if not path.exists():
+        return {}
+    raw = path.read_bytes()
+    rows, good = {}, []
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+            rows[row["_ord"]] = row
+        except (ValueError, KeyError):
+            continue
+        good.append(line + b"\n")
+    if b"".join(good) != raw:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(b"".join(good))
+        tmp.replace(path)
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", required=True)
@@ -71,16 +92,7 @@ def main():
     # only loses the rows still in flight. On restart we skip rows already in partial.
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     partial = Path(str(a.out) + ".partial")
-    done_ords = set()
-    if partial.exists():
-        for l in open(partial):
-            l = l.strip()
-            if not l:
-                continue
-            try:
-                done_ords.add(json.loads(l)["_ord"])
-            except (ValueError, KeyError):  # a torn last line from an interrupted run is skipped
-                continue
+    done_ords = set(load_partial(partial))
     todo = [r for r in rows if r["_ord"] not in done_ords]
     if done_ords:
         print(f"resume: {len(done_ords)} rows already in {partial.name}; {len(todo)} remaining", flush=True)
@@ -151,12 +163,7 @@ def main():
     pf.close()
 
     # Assemble the final file from the partial, in stable row order.
-    by_ord = {}
-    for l in open(partial):
-        l = l.strip()
-        if l:
-            r = json.loads(l)
-            by_ord[r["_ord"]] = r
+    by_ord = load_partial(partial)
     out_rows = [by_ord[r["_ord"]] for r in rows if r["_ord"] in by_ord]
     with open(a.out, "w") as f:
         for r in out_rows:
