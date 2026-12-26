@@ -115,6 +115,8 @@ class JangSpecBuilder:
         self._load_metadata()
         self._validate_moe()
         self._split_tiers()
+        if self.write_streaming:
+            self._check_streaming_bits()
         self._write_hot_core()
         self._write_experts_and_index()
         self._copy_tokenizer()
@@ -154,6 +156,31 @@ class JangSpecBuilder:
 
     def _split_tiers(self) -> None:
         self.split = classify_tensors(self.all_tensor_names)
+
+    def _group_size(self, base: str) -> int:
+        """A module can have its own group size in config.json, when its width doesn't fit the global one."""
+        own = self.config.get("quantization", {}).get(base)
+        return int(own.get("group_size", self.group_size)) if isinstance(own, dict) else self.group_size
+
+    def _check_streaming_bits(self) -> None:
+        # v1 shares one bit width across an expert. Check headers before
+        # opening any output files, including when overwriting a bundle.
+        by_shard: Dict[str, List[str]] = {}
+        for base in self.split.expert_base_names:
+            for key in (base + ".weight", base + ".scales"):
+                by_shard.setdefault(self.shard_map[key], []).append(key)
+        widths = {}
+        for shard, keys in by_shard.items():
+            with self._open_shard(shard) as f:
+                for key in keys:
+                    widths[key] = f.get_slice(key).get_shape()[-1]
+
+        layer_bits = {}
+        for base in self.split.expert_base_names:
+            layer = _layer_idx(base)
+            bits = 32 * widths[base + ".weight"] // (self._group_size(base) * widths[base + ".scales"])
+            if layer_bits.setdefault(layer, bits) != bits:
+                raise ValueError(f"mixed expert bits in layer {layer}. Build without --streaming.")
 
     # --------------------------------------------------------------- hot core
 
@@ -253,7 +280,7 @@ class JangSpecBuilder:
                         "biases": f.get_tensor(name + ".biases"),
                     }
 
-            bits = _infer_bits(arrays["gate_proj"]["qweight"], arrays["gate_proj"]["scales"], self.group_size)
+            bits = _infer_bits(arrays["gate_proj"]["qweight"], arrays["gate_proj"]["scales"], self._group_size(base["gate_proj"]))
 
             # Emit 3D stacked tensors into the fat layout. Same byte
             # layout the source directory has — these arrays are the
