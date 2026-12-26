@@ -536,8 +536,9 @@ def encode_jangt_matrix_torch(
                 if len(cols):
                     W_of = torch.zeros_like(W_tgt)
                     W_of[:, torch.from_numpy(cols).to(device=device, dtype=torch.long)] = cur_out
-                    WH_c = W_tgt @ H32 - W_of @ H32
-                    ww_r = (((W_tgt @ H32) * W_tgt).sum(dim=-1) - ((W_of @ H32) * W_of).sum(dim=-1)).clamp_min(1e-20)
+                    W_rest = W_tgt - W_of  # what the codes have to reproduce; its energy includes the cross term
+                    WH_c = W_rest @ H32
+                    ww_r = (WH_c * W_rest).sum(dim=-1).clamp_min(1e-20)
                 else:
                     WH_c = W_tgt @ H32
                     ww_r = ((W_tgt @ H32) * W_tgt).sum(dim=-1).clamp_min(1e-20)
