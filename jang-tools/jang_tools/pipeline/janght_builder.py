@@ -297,6 +297,37 @@ def _find_sibling_input_scale_key(name: str, all_keys: Mapping[str, Any]) -> Opt
     return None
 
 
+def _check_zero_run(name: str, t: torch.Tensor, *, ling_draft: bool = False) -> None:
+    """Check raw dense source weights, never quantized codes, scales or bias padding."""
+    if not name.endswith(".weight") or t.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return
+    norm = t.ndim == 1 and "norm" in name.lower()
+    # A missing page can cross a short norm. Probe half a block apart so an
+    # unaligned run cannot fall between probes. Only inspect suspect windows.
+    block = 256 if norm else 4096
+    if t.nbytes < block:
+        return
+    data = t.view(torch.uint8).numpy().reshape(-1)
+    stride = block // 2
+    probes = np.ndarray((len(data) // stride,), np.uint64, buffer=data, strides=(stride,))
+    for i in np.flatnonzero(probes == 0):
+        start = max(0, (int(i) - 1) * stride)
+        at = data[start:start + 2 * block].tobytes().find(bytes(block))
+        if at < 0:
+            continue
+        # Whole rows of zeros are normal, such as the words a tokenizer does not use. A hole begins or ends inside a row.
+        if t.ndim > 1:
+            row = t.shape[-1] * t.element_size()  # also in stacked experts [E, N, K]
+            first, last = (start + at) // row, (start + at + block - 1) // row
+            if not data[first * row:(last + 1) * row].any():
+                continue
+        # Entire zero tensors can be intentional (including zero-centered norms).
+        # Ling DSpark's multiplicative layer norms are not zero-centered.
+        if not (norm and ling_draft) and not data.any():
+            return
+        raise ValueError(f"Suspicious zero-filled block in source tensor {name}. Check the original shard.")
+
+
 def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """Read tensor ``{name: {dtype, shape, logical_shape, native_format, scale_key}}`` from headers only."""
     idx_path = model_dir / "model.safetensors.index.json"
@@ -1895,7 +1926,9 @@ def convert_model_janght(
                 old_k = next(iter(shard_handles))
                 shard_handles.pop(old_k)
             shard_handles[sf_name] = safe_open(str(mdir / sf_name), framework="pt", device="cpu")
-        return shard_handles[sf_name].get_tensor(key)
+        t = shard_handles[sf_name].get_tensor(key)
+        _check_zero_run(key, t, ling_draft=family.family == "ling3" and key.startswith("dspark."))
+        return t
 
     def _load_logical(key: str) -> torch.Tensor:
         info = meta[key]
@@ -2108,6 +2141,26 @@ def convert_model_janght(
             ple_keys.append(k)
         else:
             resident_keys.append(k)
+
+    # External DSpark files are copied directly, bypassing _load_raw. Check
+    # before any shards are written, and only if this draft will be used.
+    _dspark_mode_norm = (dspark_mode or "preserve").strip().lower()
+    if copy_sidecars and not dspark_keys and _dspark_mode_norm != "strip":
+        draft = Path(dspark_path).expanduser() if dspark_path else mdir / "dspark"
+        draft_keys: dict[str, set[str]] = {}
+        for path in draft.glob("*.safetensors"):
+            if path.name.startswith(".") or not path.is_file():
+                continue
+            with safe_open(str(path), framework="pt", device="cpu") as sf:
+                draft_keys[path.name] = set(sf.keys())
+                for key in sf.keys():
+                    if key.endswith(".weight"):
+                        _check_zero_run(key, sf.get_tensor(key), ling_draft=family.family == "ling3")
+        index = draft / "model.safetensors.index.json"
+        if index.is_file():
+            for key, shard in json.loads(index.read_text())["weight_map"].items():
+                if shard not in draft_keys or key not in draft_keys[shard]:
+                    raise ValueError(f"Missing draft tensor {key} in {shard}")
 
     writer = AlignedShardWriter(odir, shard_bytes=int(shard_gib * GIB), page_align=page_align)
     quant_block: dict[str, dict[str, Any]] = {}
@@ -2479,7 +2532,6 @@ def convert_model_janght(
 
     # Build separate DSpark JANGT+MXFP8 sidecar if present on DeepSeek-V4.1 (unless stripped)
     dspark_report: Optional[dict[str, Any]] = None
-    _dspark_mode_norm = (dspark_mode or "preserve").strip().lower()
     if dspark_keys and _dspark_mode_norm != "strip":
         dspark_report = _build_dspark_jangt_sidecar(
             dspark_keys=dspark_keys,
