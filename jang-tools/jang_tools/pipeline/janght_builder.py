@@ -1204,6 +1204,27 @@ def _gate_up_group(base: str) -> Optional[str]:
     return prefix if leaf in ("gate_proj", "up_proj", "w1", "w3") else None
 
 
+def _pick_shared_signs(
+    w3: torch.Tensor,
+    *,
+    hessian_list: Optional[Sequence[Optional[torch.Tensor]]] = None,
+    seed: int = 0,
+    device: torch.device = torch.device("cpu"),
+) -> torch.Tensor:
+    """ONE minimum-crest H128 sign vector for all E experts of ``(E, N, K)``, so decode rotates x once per token."""
+    from ..jangt.cuda_encode import _pick_min_crest_signs
+
+    E, N, _ = w3.shape
+    samp_experts = [w3[e, : min(64, N)] for e in range(0, E, max(1, E // 8))]
+    W_sign_samp = torch.cat(samp_experts, dim=0).to(device=device)
+    diag_h_samp = None
+    if hessian_list:
+        h_valid = [h for h in hessian_list if h is not None]
+        if h_valid:
+            diag_h_samp = torch.stack([torch.diagonal(h.float()) for h in h_valid[:8]], dim=0).mean(dim=0).to(device=device)
+    return _pick_min_crest_signs(W_sign_samp, hadamard_block=128, seed=seed, trials=12, diag_H=diag_h_samp)
+
+
 @torch.no_grad()
 def encode_tensor_jangt_torch(
     w_t: torch.Tensor,
@@ -1224,20 +1245,10 @@ def encode_tensor_jangt_torch(
     w3 = w_t.float() if w_t.ndim == 3 else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
 
-    # Share ONE minimum-crest H128 sign vector across all E experts so decode rotates x once per token
-    from ..jangt.cuda_encode import _pick_min_crest_signs
-
     if signs is not None:
         su_shared = torch.from_numpy(signs).to(device=device, dtype=torch.float32)
     else:
-        samp_experts = [w3[e, : min(64, N)] for e in range(0, E, max(1, E // 8))]
-        W_sign_samp = torch.cat(samp_experts, dim=0).to(device=device)
-        diag_h_samp = None
-        if hessian_list:
-            h_valid = [h for h in hessian_list if h is not None]
-            if h_valid:
-                diag_h_samp = torch.stack([torch.diagonal(h.float()) for h in h_valid[:8]], dim=0).mean(dim=0).to(device=device)
-        su_shared = _pick_min_crest_signs(W_sign_samp, hadamard_block=128, seed=seed, trials=12, diag_H=diag_h_samp)
+        su_shared = _pick_shared_signs(w3, hessian_list=hessian_list, seed=seed, device=device)
     eye_h = torch.eye(K, device=device, dtype=torch.float32)
 
     packed_l, scale_l, ocol_l, wout_l, cs_l = [], [], [], [], []
