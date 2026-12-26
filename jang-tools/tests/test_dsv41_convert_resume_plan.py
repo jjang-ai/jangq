@@ -86,15 +86,30 @@ def test_other_plan_on_a_finished_bundle(run):
 def test_kill_right_after_replacing_a_shard(run, monkeypatch):
     """The new shard is in place but the progress file was not saved: the layer must not pass for the old plan."""
     run(only_layers=[0, 1])
-    path_rename = conv.Path.rename
+    path_replace = conv.Path.replace
 
-    def rename_then_die(self, target):
-        path_rename(self, target)
+    def replace_then_die(self, target):
+        path_replace(self, target)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:
-        m.setattr(conv.Path, "rename", rename_then_die)
+        m.setattr(conv.Path, "replace", replace_then_die)
         with pytest.raises(KeyboardInterrupt):
             run({"down_proj": {"1": 4}}, only_layers=[1])
     assert run() == [1, 2]
+    _check_bundle(run.dst)
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_changed_plan_can_replace_existing_shards_on_windows(run, monkeypatch, partial):
+    run(only_layers=[0, 1] if partial else None)
+    rename = conv.Path.rename
+
+    def windows_rename(self, target):
+        if conv.Path(target).exists():
+            raise FileExistsError(target)
+        return rename(self, target)
+
+    monkeypatch.setattr(conv.Path, "rename", windows_rename)
+    run({"down_proj": {"1": 4}})
     _check_bundle(run.dst)

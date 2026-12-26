@@ -107,7 +107,7 @@ class BundleWriter:
         # Forget the old record first: killed between the two, its bits would describe the new weights.
         if self.progress["shards"].pop(key, None) is not None:
             self.progress_path.write_text(json.dumps(self.progress, indent=1))
-        tmp.rename(self.dst / fname)
+        tmp.replace(self.dst / fname)
         self.progress["shards"][key] = {
             "file": fname,
             "tensors": sorted(tensors),
@@ -125,7 +125,7 @@ class BundleWriter:
             final = f"model-{i:05d}-of-{n:05d}.safetensors"
             src = self.dst / info["file"]
             if src.exists() and info["file"] != final:
-                src.rename(self.dst / final)
+                src.replace(self.dst / final)
             info["file"] = final
             total += info["bytes"]
             for t in info["tensors"]:
