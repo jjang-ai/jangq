@@ -210,9 +210,8 @@ def extract_mel_features(
     if normalize:
         n_frames = out.shape[1]
         mean = out.mean(axis=1, keepdims=True)                                # (1, 1, n_mels)
-        # Use Bessel-corrected variance (n-1) to match source exactly:
-        #   variance = sum((x - mean)^2) / (n_frames - 1)
-        variance = ((out - mean) ** 2).sum(axis=1, keepdims=True) / (n_frames - 1)
+        # Use sample variance for multiple frames. A lone frame has zero residual.
+        variance = ((out - mean) ** 2).sum(axis=1, keepdims=True) / max(1, n_frames - 1)
         std = np.sqrt(variance)
         out = (out - mean) / (std + EPSILON)
     return out
