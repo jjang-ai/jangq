@@ -187,7 +187,7 @@ def apply_awq(model, calib_path: str, alpha: float = 0.25,
     mx.eval(model.parameters())
 
     if scales_out and saved_scales:
-        from safetensors.numpy import save_file
+        from jang_tools.numpy_save import save_file
         save_file({f"{k}.awq_scale": v for k, v in saved_scales.items()},
                   scales_out)
 

@@ -199,7 +199,7 @@ def _run_one_prompt(
 def _write_sample(out_dir: Path, h_taps: Any, tokens: list[int]) -> Path:
     """Writes one safetensors file for this prompt."""
     import numpy as np  # local import — training side doesn't need MLX
-    from safetensors.numpy import save_file  # type: ignore
+    from jang_tools.numpy_save import save_file  # type: ignore
 
     try:
         h_taps_np = np.asarray(h_taps).astype(np.float16)

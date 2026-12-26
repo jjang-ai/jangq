@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 
 EXPERT_RE = re.compile(

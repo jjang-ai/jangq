@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 from tqdm import tqdm
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from .module_hooks import watch_module_calls
 

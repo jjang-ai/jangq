@@ -36,7 +36,7 @@ import numpy as np
 import torch
 from safetensors import safe_open
 from safetensors.numpy import load_file as sf_load_np
-from safetensors.numpy import save_file as sf_save_np
+from jang_tools.numpy_save import save_file as sf_save_np
 
 from convert_dsv4_jang import (  # capsule tooling copy (pool-quant patched)
     apply_awq_ffn_fold,

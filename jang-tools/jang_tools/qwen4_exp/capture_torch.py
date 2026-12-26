@@ -224,7 +224,7 @@ def patch_expert_class():
 
 
 def save_stats(out_dir: Path):
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
 
     diag_out = {}
     for k, v in STATS.diag.items():

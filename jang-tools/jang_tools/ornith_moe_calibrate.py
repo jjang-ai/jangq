@@ -194,7 +194,7 @@ def main(argv) -> int:
         meta[path] = {"count": cnt, "trace": float(sm.sum()),
                       "in_features": int(sm.shape[0])}
 
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, str(out))
     out.with_suffix(".json").write_text(json.dumps(

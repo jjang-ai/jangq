@@ -20,7 +20,7 @@ import numpy as np
 import torch
 import mlx.core as mx
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from jang_tools.allocate import classify_tensor, JANG_PROFILES, Tier
 from jang_tools.capabilities import build_capabilities

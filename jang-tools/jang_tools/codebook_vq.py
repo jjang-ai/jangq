@@ -152,7 +152,7 @@ def convert_experts_to_codebook(
     """
     import mlx.core as mx
     from safetensors import safe_open
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
 
     model_path = Path(model_path)
     output_path = Path(output_path)

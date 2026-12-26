@@ -109,7 +109,7 @@ def main() -> None:
             return
 
         import numpy as np
-        from safetensors.numpy import save_file
+        from jang_tools.numpy_save import save_file
         from tqdm import tqdm
 
         out.mkdir(parents=True, exist_ok=True)

@@ -322,7 +322,7 @@ def main(argv) -> int:
                       "trace": float(second_moment.sum()),   # tr(H)
                       "in_features": int(second_moment.shape[0])}
 
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
     out.parent.mkdir(parents=True, exist_ok=True)
     save_file(tensors, str(out))
     (out.with_suffix(".json")).write_text(json.dumps(

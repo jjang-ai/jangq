@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import mlx.core as mx
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 OUT_DIR = Path(__file__).resolve().parent.parent.parent / "jang-runtime" / "Tests" / "JANGCoreMetalTests" / "fixtures"
 SEED = 0xBADC0FFEE

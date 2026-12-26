@@ -53,7 +53,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 EPS = 1e-6
 

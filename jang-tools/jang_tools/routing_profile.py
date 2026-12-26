@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
-from safetensors.numpy import save_file, load_file
+from safetensors.numpy import load_file
+from jang_tools.numpy_save import save_file
 
 from .module_hooks import watch_module_calls
 

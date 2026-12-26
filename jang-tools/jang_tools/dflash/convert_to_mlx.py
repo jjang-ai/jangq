@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 
 def _pt_to_numpy_fp16(tensor: torch.Tensor) -> np.ndarray:

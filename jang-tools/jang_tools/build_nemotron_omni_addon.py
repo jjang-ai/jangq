@@ -16,7 +16,7 @@ import sys, json, gc, shutil
 import numpy as np
 from pathlib import Path
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 from tqdm import tqdm
 
 

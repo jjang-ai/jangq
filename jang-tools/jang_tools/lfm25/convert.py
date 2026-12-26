@@ -55,7 +55,7 @@ import mlx.core as mx
 import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import load_file as sf_load
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from jang_tools.capabilities import build_capabilities
 from jang_tools.lfm25.qat_gptq import gptq_codes, make_grid, pack_self_test
