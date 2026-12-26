@@ -410,8 +410,31 @@ def cmd_audit_int8(args):
     print()
 
 
+def _check_source_shards(model):
+    """The text converter scans every shard, even ones outside the index."""
+    from pathlib import Path
+    from safetensors import safe_open
+
+    root = Path(model)
+    index = root / "model.safetensors.index.json"
+    if not index.is_file():
+        return
+    owners = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+    missing = {k for k, name in owners.items() if Path(name).name == name}
+    for shard in root.glob("*.safetensors"):
+        with safe_open(str(shard), framework="numpy") as f:
+            for key in f.keys():
+                if key in owners:
+                    if root / owners[key] != shard:
+                        sys.exit(f"{key} is in {shard.name} but the source index assigns it to {owners[key]}")
+                    missing.discard(key)
+    if missing:
+        sys.exit(f"Missing indexed source tensor: {min(missing)}")
+
+
 def cmd_convert(args):
     """Convert a HuggingFace model to JANG format."""
+    from pathlib import Path
     from .convert import convert_model
     from .allocate import JANG_PROFILES, JANG_K_TARGETS, profile_for_bits, is_k_quant, k_quant_target
 
@@ -452,8 +475,15 @@ def cmd_convert(args):
                 name = name[:-len(suffix)]
         output = f"{name}-{profile}"
 
+    if Path(output).resolve() == Path(args.model).resolve():
+        sys.exit("The output directory is the source checkpoint. Choose a different --output.")
+
     from .convert import DEFAULT_BLOCK_SIZE
+    if (Path(output) / "chat_template.jinja").is_file() and not (Path(args.model) / "chat_template.jinja").is_file():
+        sys.exit("An old chat_template.jinja would override the new tokenizer. Choose a fresh --output.")
+
     block_size = args.block_size if args.block_size > 0 else DEFAULT_BLOCK_SIZE
+    _check_source_shards(args.model)
     result = convert_model(
         model_path=args.model,
         output_path=output,
