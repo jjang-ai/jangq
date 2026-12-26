@@ -161,6 +161,12 @@ class JangSpecBuilder:
         path = self.source_dir / shard_filename
         return safe_open(path, framework="numpy", device="cpu")
 
+    def _remove_old_streaming(self) -> None:
+        # Overwriting a --streaming bundle: its per-expert files must not stay next to the new hot core.
+        old = (self.out_dir / fmt.EXPERT_FILE_PATTERN).parent.glob("experts-*.bin")
+        for path in (self.out_dir / fmt.INDEX_FILENAME, *old):
+            path.unlink(missing_ok=True)
+
     def _write_hot_core(self) -> None:
         # Gather all hot-core tensors by source shard to minimise safe_open calls.
         by_shard: Dict[str, List[str]] = {}
@@ -178,6 +184,7 @@ class JangSpecBuilder:
 
         out_path = self.out_dir / fmt.HOT_CORE_FILENAME
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        self._remove_old_streaming()
         save_file(tensors, str(out_path))
         self.hot_core_bytes = hot_bytes
 
