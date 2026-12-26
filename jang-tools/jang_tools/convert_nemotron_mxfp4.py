@@ -44,7 +44,7 @@ progress = ProgressEmitter(
     quiet_text=_args.quiet_text,
 )
 
-from jang_tools.run_settings import begin_run, end_run
+from jang_tools.run_settings import end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.shard_resume import resumable_shards
 
@@ -195,19 +195,16 @@ try:
 
     def add_tensor(name: str, arr: np.ndarray):
         global shard_bytes
+        if name in done_keys:
+            return
         shard_tensors[name] = arr
         shard_bytes += arr.nbytes
         if shard_bytes >= MAX_SHARD:
             flush_shard()
 
     # Resume support
-    begin_run(
-        OUT,
-        {"source": str(SRC.resolve()), "bits": BITS, "group_size": GROUP, "mode": MODE},
-        has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
-    )
     done_keys: set[str] = set()
-    existing_shards = resumable_shards(OUT)
+    existing_shards = resumable_shards(OUT, {"source": str(SRC.resolve()), "bits": BITS, "group_size": GROUP, "mode": MODE})
     if existing_shards:
         import struct as _struct
         for sf in existing_shards:

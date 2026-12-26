@@ -90,6 +90,62 @@ def _tensors(out):
     return tensors
 
 
+def test_resume_mid_projection(tmp_path):
+    pytest.importorskip("mlx.core")
+    src, clean, out = tmp_path / "src", tmp_path / "clean", tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    config = dict(COMMON, model_type="qwen3_5_moe", num_experts=EXPERTS)
+    (src / "config.json").write_text(json.dumps(config))
+    rng = np.random.default_rng(7)
+    mlp = "model.language_model.layers.0.mlp.experts."
+    weights = {mlp + "gate_up_proj": rng.standard_normal((2, 128, 64), dtype=np.float32),
+               mlp + "down_proj": rng.standard_normal((2, 64, 64), dtype=np.float32),
+               "lm_head.weight": rng.standard_normal((64, 64), dtype=np.float32)}
+    save_file(weights, src / "model-00001-of-00001.safetensors")
+    cmd = [sys.executable, "-m", "jang_tools.convert_qwen35_jangtq", str(src)]
+    subprocess.run([*cmd, str(clean)], check=True)
+    expected = _tensors(clean)
+
+    # The first shard ended after up_proj's codes but before its norms and bit width.
+    partial = {k: v for k, v in expected.items() if not k.endswith(("up_proj.tq_norms", "up_proj.tq_bits"))}
+    assert len(partial) == len(expected) - 2
+    save_file(partial, out / "model-00001-of-XXXXX.safetensors")
+    subprocess.run([*cmd, str(out)], check=True)
+    actual = _tensors(out)
+    assert actual.keys() == expected.keys()
+    for key, value in expected.items():
+        np.testing.assert_array_equal(actual[key], value)
+
+
+def test_finished_shards_are_not_resume_parts(tmp_path):
+    pytest.importorskip("mlx.core")
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    config, names = SOURCES["convert_ling_jangtq"]
+    (src / "config.json").write_text(json.dumps({**COMMON, **config}))
+    rng = np.random.default_rng(4)
+    save_file({k: rng.standard_normal((64, 64), dtype=np.float32) for k in names},
+              src / "model-00001-of-00001.safetensors")
+    cmd = [sys.executable, "-m", "jang_tools.convert_ling_jangtq", str(src), str(out)]
+    subprocess.run([*cmd, "JANGTQ2"], check=True)
+    before = {f.name: f.read_bytes() for f in out.iterdir() if f.is_file()}
+    # Lower the flush threshold so this run writes several shards beside the old one.
+    small_shards = """
+import runpy, sys
+def set_limit(frame, event, arg):
+    if event == "call" and frame.f_code.co_name == "add_tensor":
+        frame.f_globals["MAX_SHARD"] = 4100
+        sys.setprofile(None)
+sys.setprofile(set_limit)
+runpy.run_module("jang_tools.convert_ling_jangtq", run_name="__main__")
+"""
+    again = subprocess.run([sys.executable, "-c", small_shards, str(src), str(out), "JANGTQ4"],
+                           capture_output=True, text=True)
+    assert again.returncode and "new directory" in again.stdout + again.stderr
+    assert {f.name: f.read_bytes() for f in out.iterdir() if f.is_file()} == before
+
+
 @pytest.mark.parametrize("converter", SOURCES)
 def test_converter_repairs_a_cut_off_shard(tmp_path, converter):
     pytest.importorskip("mlx.core")

@@ -6,6 +6,8 @@ import json
 import struct
 from pathlib import Path
 
+from .run_settings import begin_run
+
 
 def shard_is_complete(path: Path) -> bool:
     """True if the file is as long as its safetensors header says (a kill mid-write leaves it shorter)."""
@@ -22,10 +24,18 @@ def shard_is_complete(path: Path) -> bool:
     return size == 8 + header_size + data_size
 
 
-def resumable_shards(out_dir: Path) -> list[Path]:
+def resumable_shards(out_dir: Path, settings: dict | None = None) -> list[Path]:
     """Unfinished-run shards in order; ones cut off by a kill are deleted so their tensors are written again."""
+    parts = sorted(out_dir.glob("model-*-of-XXXXX.safetensors"))
+    # Prestacking reads every shard in the directory, including an older finished pack.
+    old = set(out_dir.glob("model*.safetensors")) - set(parts)
+    if old:
+        raise FileExistsError(f"{min(old).name} is not a resume shard. Choose a new directory.")
+    if settings is not None:
+        begin_run(out_dir, settings, has_parts=bool(parts))
+
     complete = []
-    for path in sorted(out_dir.glob("model-*-of-XXXXX.safetensors")):
+    for path in parts:
         if shard_is_complete(path):
             complete.append(path)
         else:
