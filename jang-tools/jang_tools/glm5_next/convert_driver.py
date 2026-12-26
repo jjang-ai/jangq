@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from jang_tools.output_dir import refuse_old_shards
+
 
 def count_tensors(model_dir, no_mtp=False) -> int:
     import glob
@@ -42,6 +44,7 @@ def main():
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    refuse_old_shards(out_dir)
     n = count_tensors(args.model, args.no_mtp)
     print(f"{n} tensors → segments of {args.seg_size}")
 
