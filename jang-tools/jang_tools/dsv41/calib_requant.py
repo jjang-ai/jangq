@@ -37,7 +37,7 @@ from jang_tools.dsv41.convert_dsv41_jang import GROUP_SIZE, PROJ, default_plan
 from jang_tools.dsv41.st_io import Shards, dequant_fp4
 
 ALPHAS = mx.array(np.linspace(1.0, 0.5, 11, dtype=np.float32))  # 1.0 = no clip
-PLAIN_ALPHAS = mx.array([1.0], dtype=np.float32)  # --plain: alpha=1 only == plain affine (RTN)
+PLAIN_ALPHAS = mx.array([1.0], dtype=mx.float32)  # --plain: alpha=1 only == plain affine (RTN)
 
 
 def imatrix_affine(w: mx.array, imp: mx.array, bits: int, alphas: mx.array = ALPHAS):
@@ -58,8 +58,8 @@ def imatrix_affine(w: mx.array, imp: mx.array, bits: int, alphas: mx.array = ALP
     center = (gmin + gmax) / 2
     half = (gmax - gmin) / 2
     best_err = best_pk = best_sc = best_bi = None
-    for ai in range(ALPHAS.shape[0]):
-        a = ALPHAS[ai]
+    for ai in range(alphas.shape[0]):
+        a = alphas[ai]
         lo = center - a * half
         hi = center + a * half
         wc = mx.clip(wg, lo, hi).reshape(out, din).astype(mx.bfloat16)
