@@ -46,3 +46,39 @@ def test_missing_indexed_bias(tmp_path, repack):
     save_file(data, shard)
     dtype = np.float32 if repack else np.float16
     np.testing.assert_array_equal(biases(), -3 * qt.scales.astype(dtype))
+
+
+@pytest.mark.parametrize("repack", [False, True])
+def test_mixed_v1_shards(tmp_path, repack):
+    from shutil import copyfile
+
+    rng = np.random.default_rng(7)
+    name = "model.layers.0.self_attn."
+
+    def write(folder, limit):
+        weights = {}
+        for proj, rows in [("q_proj", 256), ("k_proj", 128), ("v_proj", 128)]:
+            x = rng.normal(size=(rows, 128)).astype(np.float32)
+            weights[name + proj] = quantize_tensor(
+                x, np.full(x.size // 64, 4, dtype=np.uint8), block_size=64)
+        write_jang_model(folder, weights, {"model_type": "llama"},
+                         {"quantization": {"block_size": 64}}, max_shard_bytes=limit)
+        return weights[name + "k_proj"].biases
+
+    def biases():
+        if repack:
+            pytest.importorskip("mlx.core")
+            from jang_tools.loader import _repack_jang_to_mlx
+            tensors, _ = _repack_jang_to_mlx(tmp_path, 64, {})
+            return np.asarray(tensors[name + "k_proj.biases"]).ravel()
+        return load_jang_model(tmp_path).get_quantized_tensor(name + "k_proj").biases
+
+    # Both runs write two shards. The new one fits K beside Q, the old one put K with V.
+    expected = write(tmp_path, 28000)
+    np.testing.assert_array_equal(biases(), expected)
+    old = tmp_path / "old"
+    assert not np.array_equal(expected, write(old, 20000))
+    last = old / "model-00002-of-00002.jang.safetensors"
+    copyfile(last, tmp_path / last.name)
+    with pytest.raises(ValueError, match="k_proj"):
+        biases()
