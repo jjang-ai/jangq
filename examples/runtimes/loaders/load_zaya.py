@@ -10,7 +10,7 @@ import mlx.core as mx
 from mlx_lm.utils import load_model, load_tokenizer
 
 from ..models.zaya import register_mlx_lm_zaya
-from ..utils.quant_shape_inference import infer_quant_overrides_for_bundle
+from ..jang_affine.quant_shape_inference import infer_quant_overrides_for_bundle
 
 logger = logging.getLogger(__name__)
 
