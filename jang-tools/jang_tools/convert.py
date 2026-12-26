@@ -87,6 +87,13 @@ EOS_FIXES: dict[str, dict[int, int]] = {
 }
 
 
+def _fix_eos(value, eos_fix_map: dict[int, int]):
+    """Replace wrong ids in an ``eos_token_id``, which can be one id or a list of ids."""
+    if isinstance(value, list):
+        return [_fix_eos(v, eos_fix_map) for v in value]
+    return eos_fix_map.get(value, value)
+
+
 def _is_mtp_tensor_name(tensor_name: str) -> bool:
     """Return true for model-family MTP tensor namespaces."""
     name = tensor_name.lower()
@@ -2298,21 +2305,22 @@ def convert_model(
     if eos_fix_map:
         # Fix in text_config
         old_eos = text_cfg.get("eos_token_id")
-        if old_eos in eos_fix_map:
-            new_eos = eos_fix_map[old_eos]
+        new_eos = _fix_eos(old_eos, eos_fix_map)
+        if new_eos != old_eos:
             text_cfg["eos_token_id"] = new_eos
             model_config["text_config"] = text_cfg
             print(f"  eos_token_id fix: {old_eos} → {new_eos} (text_config)")
         # Fix in top-level config
         old_eos_top = model_config.get("eos_token_id")
-        if old_eos_top in eos_fix_map:
-            model_config["eos_token_id"] = eos_fix_map[old_eos_top]
-            print(f"  eos_token_id fix: {old_eos_top} → {eos_fix_map[old_eos_top]} (top-level)")
+        new_eos_top = _fix_eos(old_eos_top, eos_fix_map)
+        if new_eos_top != old_eos_top:
+            model_config["eos_token_id"] = new_eos_top
+            print(f"  eos_token_id fix: {old_eos_top} → {new_eos_top} (top-level)")
         # Fix in tokenizer_config.json
         if "tokenizer_config.json" in tokenizer_files:
             tc = tokenizer_files["tokenizer_config.json"]
-            if tc.get("eos_token_id") in eos_fix_map:
-                tc["eos_token_id"] = eos_fix_map[tc["eos_token_id"]]
+            if "eos_token_id" in tc:
+                tc["eos_token_id"] = _fix_eos(tc["eos_token_id"], eos_fix_map)
         # M212 (iter 143): extend the fix to generation_config.json.
         # Pre-M212 convert.py fixed eos in config.json + tokenizer_config
         # but NOT generation_config.json. HF's GenerationMixin reads
@@ -2360,6 +2368,8 @@ def convert_model(
                     # against SOURCE not dest, so it would try to copy
                     # over our write. Guard by deleting source-path
                     # from the copy list via a new local name.
+                    # A small model has no shard on disk yet, so no folder either.
+                    output_path.mkdir(parents=True, exist_ok=True)
                     (output_path / "generation_config.json").write_text(
                         json.dumps(gc, indent=2), encoding="utf-8"
                     )
