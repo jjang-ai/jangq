@@ -16,11 +16,13 @@ import json
 import math
 import struct
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import numpy as np
 from tqdm import tqdm
 from safetensors.numpy import save_file
+
+from .module_hooks import watch_module_calls
 
 
 def _load_bf16_tensor(sf_path: Path, tensor_name: str, shape: tuple) -> np.ndarray:
@@ -431,12 +433,9 @@ def _calibrate_mlx(
     activation_stats: dict[str, dict[str, Any]] = {}
     hessian_accum: dict[str, dict[str, Any]] = {}
     capture_hessians = hessians_output_dir is not None
-    orig_calls: list[tuple[Any, Any]] = []
 
-    def _wrap_module(mod_name: str, mod: Any) -> None:
-        orig = mod.__call__
-
-        def wrapped(x, *args, **kwargs):
+    def _capture_inputs(mod_name: str) -> Callable[..., None]:
+        def capture(x, *args, **kwargs):
             try:
                 xf = x.reshape(-1, x.shape[-1]).astype(mx.float32)
                 n_tok = int(xf.shape[0])
@@ -467,19 +466,17 @@ def _calibrate_mlx(
             except (RuntimeError, ValueError, TypeError) as exc:
                 import sys
                 print(f"  [calibrate] hook warning on {mod_name}: {exc}", file=sys.stderr)
-            return orig(x, *args, **kwargs)
 
-        mod.__call__ = wrapped
-        orig_calls.append((mod, orig))
+        return capture
 
     hooked_modules: list[tuple[str, Any]] = []
     for name, mod in model.named_modules():
         cls_name = type(mod).__name__
         if (isinstance(mod, (nn.Linear, nn.QuantizedLinear)) or "SwitchLinear" in cls_name) and matches_calibration_target(name, targets):
-            _wrap_module(name, mod)
             hooked_modules.append((name, mod))
 
     print(f"  Hooked {len(hooked_modules)} linear/MoE modules (targets={targets}, hessians={capture_hessians})")
+    remove_hooks = watch_module_calls((mod, _capture_inputs(name)) for name, mod in hooked_modules)
     try:
         for text in tqdm(calibration_data[:n_samples], desc="  Calibrating (MLX)"):
             toks = tokenizer.encode(text)
@@ -515,8 +512,7 @@ def _calibrate_mlx(
                         hv["H_mx"] = None
             mx.clear_cache()
     finally:
-        for mod, orig in orig_calls:
-            mod.__call__ = orig
+        remove_hooks()
 
     clean_stats = {
         k: {"sum_sq": v["sum_sq"], "absmax": v["absmax"], "count": v["count"]}

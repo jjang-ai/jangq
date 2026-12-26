@@ -23,6 +23,7 @@ from mlx.core import eval as _mx_force_compute
 from safetensors.numpy import save_file
 
 from jang_tools.load_jangtq import load_jangtq_model
+from jang_tools.module_hooks import watch_module_calls
 from jang_tools.turboquant.tq_kernel import (
     TurboQuantLinear,
     TurboQuantSwitchLinear,
@@ -68,21 +69,18 @@ _CALIB_PROMPTS = [
 
 
 def _register_hooks(model) -> tuple:
-    """Monkey-patch TurboQuant modules to capture per-channel activation max.
+    """Watch the TurboQuant modules to capture per-channel activation max.
 
-    Returns (stats dict, originals dict) for later teardown.
+    Returns (stats dict, function that removes the hooks).
     """
     stats = {}
-    orig_calls = {}
 
     # Hook strategy: stay MLX-lazy during forward pass (no per-hook sync,
     # which serializes Metal kernels and caused hangs). After each forward
     # pass, force compute once on all accumulated stats, then convert to
     # numpy so the next forward starts with a clean graph.
-    def _wrap_linear(name, module):
-        orig = module.__call__
-
-        def wrapped(x, *args, **kwargs):
+    def _capture_max(name):
+        def capture(x, *args, **kwargs):
             x_flat = x.reshape(-1, x.shape[-1])
             mag = mx.abs(x_flat).max(axis=0)
             prev = stats.get(name)
@@ -92,44 +90,17 @@ def _register_hooks(model) -> tuple:
                 # If prev is numpy (finalized from last sample), lift to mx.
                 p = mx.array(prev) if isinstance(prev, np.ndarray) else prev
                 stats[name] = mx.maximum(p, mag)
-            return orig(x, *args, **kwargs)
 
-        module.__call__ = wrapped
-        orig_calls[id(module)] = orig
+        return capture
 
-    def _wrap_switch(name, module):
-        orig = module.__call__
+    targets = [(name, mod) for name, mod in model.named_modules()
+               if isinstance(mod, (TurboQuantLinear, TurboQuantSwitchLinear))]
+    n_switch = sum(isinstance(mod, TurboQuantSwitchLinear) for _, mod in targets)
+    remove = watch_module_calls((mod, _capture_max(name)) for name, mod in targets)
 
-        def wrapped(x, indices, *args, **kwargs):
-            x_flat = x.reshape(-1, x.shape[-1])
-            mag = mx.abs(x_flat).max(axis=0)
-            prev = stats.get(name)
-            if prev is None:
-                stats[name] = mag
-            else:
-                p = mx.array(prev) if isinstance(prev, np.ndarray) else prev
-                stats[name] = mx.maximum(p, mag)
-            return orig(x, indices, *args, **kwargs)
-
-        module.__call__ = wrapped
-        orig_calls[id(module)] = orig
-
-    n_linear = n_switch = 0
-    for name, mod in model.named_modules():
-        if isinstance(mod, TurboQuantSwitchLinear):
-            _wrap_switch(name, mod); n_switch += 1
-        elif isinstance(mod, TurboQuantLinear):
-            _wrap_linear(name, mod); n_linear += 1
-
-    print(f"  hooked {n_linear} TurboQuantLinear + {n_switch} TurboQuantSwitchLinear",
+    print(f"  hooked {len(targets) - n_switch} TurboQuantLinear + {n_switch} TurboQuantSwitchLinear",
           flush=True)
-    return stats, orig_calls
-
-
-def _unregister_hooks(model, orig_calls):
-    for _, mod in model.named_modules():
-        if id(mod) in orig_calls:
-            mod.__call__ = orig_calls[id(mod)]
+    return stats, remove
 
 
 def run_capture(model_path, n_samples=DEFAULT_N_SAMPLES,
@@ -155,7 +126,7 @@ def run_capture(model_path, n_samples=DEFAULT_N_SAMPLES,
         prompts.append(_CALIB_PROMPTS[len(prompts) % len(_CALIB_PROMPTS)])
     prompts = prompts[:n_samples]
 
-    stats, orig_calls = _register_hooks(model)
+    stats, remove_hooks = _register_hooks(model)
 
     print("  running forward passes...", flush=True)
     try:
@@ -183,7 +154,7 @@ def run_capture(model_path, n_samples=DEFAULT_N_SAMPLES,
                 print(f"    sample {i+1}/{len(prompts)} "
                       f"({len(tokens)} tok, {elapsed:.1f}s)", flush=True)
     finally:
-        _unregister_hooks(model, orig_calls)
+        remove_hooks()
 
     print(f"  captured {len(stats)} stats in {time.time()-t0:.1f}s", flush=True)
 
