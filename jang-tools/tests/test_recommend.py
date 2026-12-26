@@ -359,3 +359,13 @@ def test_cli_human_output(tmp_path):
     )
     assert "Recommended:" in r.stdout
     assert "JANG_4K" in r.stdout
+
+
+@pytest.mark.parametrize("key", ["num_experts", "n_routed_experts", "num_local_experts"])
+def test_detect_uses_expert_count_inside_text_config(tmp_path, key):
+    cfg = {"model_type": "deepseek_v3", "hidden_size": 7168, "num_hidden_layers": 61,
+           "vocab_size": 129280, "intermediate_size": 18432, "moe_intermediate_size": 2048,
+           key: 256, "first_k_dense_replace": 3}
+    info = detect(_make_model_dir(tmp_path, {"text_config": cfg}))
+    assert info["param_count_billions"] == _estimate_params_billion(cfg)
+    assert info["expert_count"] == 256 and info["is_moe"]

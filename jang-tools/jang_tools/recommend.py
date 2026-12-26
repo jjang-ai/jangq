@@ -203,6 +203,14 @@ def _classify_family(model_type: str, expert_count: int, is_vl: bool, is_video_v
     return "dense_llm"
 
 
+def _expert_count(cfg: dict) -> int:
+    for section in (cfg, cfg.get("text_config") or {}):
+        count = section.get("num_experts") or section.get("n_routed_experts") or section.get("num_local_experts")
+        if count:
+            return int(count)
+    return 0
+
+
 def _estimate_params_billion(cfg: dict) -> float:
     """Very rough parameter count in billions from config hyperparameters.
 
@@ -214,7 +222,7 @@ def _estimate_params_billion(cfg: dict) -> float:
     layers = int(cfg.get("num_hidden_layers", 0) or text_cfg.get("num_hidden_layers", 0) or 0)
     vocab = int(cfg.get("vocab_size", 0) or text_cfg.get("vocab_size", 0) or 0)
     intermediate = int(cfg.get("intermediate_size", 0) or text_cfg.get("intermediate_size", 0) or 4 * hidden)
-    num_experts = int(cfg.get("num_experts") or cfg.get("n_routed_experts") or cfg.get("num_local_experts") or 0)
+    num_experts = _expert_count(cfg)
     # Experts are often much narrower than the dense MLP of the first layers
     moe_intermediate = int(cfg.get("moe_intermediate_size", 0) or text_cfg.get("moe_intermediate_size", 0) or intermediate)
 
@@ -451,7 +459,7 @@ def detect(model_path: Path) -> dict[str, Any]:
             f"{type(cfg).__name__}, expected a JSON object"
         )
     model_type = cfg.get("model_type") or (cfg.get("text_config", {}) or {}).get("model_type", "unknown")
-    expert_count = int(cfg.get("num_experts") or cfg.get("n_routed_experts") or cfg.get("num_local_experts") or 0)
+    expert_count = _expert_count(cfg)
     is_vl = (model_path / "preprocessor_config.json").exists()
     is_video_vl = (model_path / "video_preprocessor_config.json").exists()
     source_dtype = _sniff_dtype(model_path)
@@ -476,7 +484,7 @@ def detect(model_path: Path) -> dict[str, Any]:
         "pipeline_family": pipeline_family,
         "param_count_billions": param_b,
         "expert_count": expert_count,
-        "is_moe": _is_moe(cfg),
+        "is_moe": _is_moe(cfg) or expert_count > 1,
         "is_vl": is_vl,
         "is_video_vl": is_video_vl,
         "source_dtype": source_dtype,
