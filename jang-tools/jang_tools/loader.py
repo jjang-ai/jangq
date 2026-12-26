@@ -1010,7 +1010,23 @@ def _get_v2_weight_files(path: Path) -> list[Path]:
     index_path = path / "model.safetensors.index.json"
     if index_path.exists():
         index = json.loads(index_path.read_text())
-        return [path / sf for sf in sorted(set(index["weight_map"].values()))]
+        from safetensors import safe_open
+
+        owners = index["weight_map"]
+        by_file = {}
+        for key, name in owners.items():
+            by_file.setdefault(name, set()).add(key)
+        # Non-strict loading can keep an initializer or accept a later stale copy.
+        for name, expected in by_file.items():
+            with safe_open(str(path / name), framework="np") as f:
+                present = set(f.keys())
+            missing = expected - present
+            if missing:
+                raise ValueError(f"{name} is missing indexed tensor {min(missing)}")
+            for key in present - expected:
+                if key in owners:
+                    raise ValueError(f"{key} in {name} belongs to {owners[key]}")
+        return [path / sf for sf in sorted(by_file)]
 
     # Fallback: glob for standard safetensors
     files = sorted(path.glob("model-*.safetensors"))
@@ -1365,6 +1381,11 @@ def _repack_jang_to_mlx(
         for key in handle.keys():
             tensor_to_shard[key] = sf_str
             all_tensor_names.append(key)
+
+    if index_path:
+        missing = index["weight_map"].keys() - tensor_to_shard.keys()
+        if missing:
+            raise ValueError(f"Missing indexed tensor: {min(missing)}")
 
     class LazyTensors:
         def __getitem__(self, key):

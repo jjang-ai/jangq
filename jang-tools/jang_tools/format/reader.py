@@ -200,6 +200,9 @@ def load_jang_model(path: str | Path) -> JANGModel:
             shard_path = path / shard_file
             shard_tensors = load_file(str(shard_path))
             tensors.update(shard_tensors)
+        missing = index["weight_map"].keys() - tensors.keys()
+        if missing:
+            raise ValueError(f"Missing indexed tensor: {min(missing)}")
     else:
         # Try loading any .jang.safetensors files
         for sf in sorted(path.glob("*.jang.safetensors")):
