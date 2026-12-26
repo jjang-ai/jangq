@@ -374,6 +374,13 @@ def _dequant_native_fp_tensor(
     return raw_t
 
 
+def _per_row_mxfp8_scales(scale_t: torch.Tensor, n_rows: int) -> torch.Tensor:
+    """Losslessly expand 32x32-block E8M0 scales ``[N/32, K/32]`` to the per-row ``[N, K/32]`` the CUDA loader reads."""
+    if scale_t.ndim == 2 and scale_t.shape[0] != n_rows and scale_t.shape[0] * 32 == n_rows:
+        return scale_t.view(torch.uint8).repeat_interleave(32, dim=0).view(scale_t.dtype)
+    return scale_t
+
+
 def _affine_bytes(n_elems: int, bits: int, group_size: int) -> int:
     return int(round(n_elems * (bits / 8.0 + 4.0 / group_size)))
 
@@ -396,6 +403,8 @@ def _is_force_keep_tensor(
     if shape[-1] % 32 != 0:
         return True
     nl = name.lower()
+    if native_format is None and any(re.search(p, nl) for p in family.source_precision_regex):
+        return True
     if any(p in nl for p in family.force_keep_patterns):
         return True
     if nl.endswith((".bias", ".conv1d.weight", ".conv1d_weight", ".d", "_scale_inv", ".scale_inv", ".scales", ".scale", "_scale", ".weight_scale")):
@@ -909,6 +918,7 @@ def encode_tensor_affine_torch(
     stats_list: Optional[Sequence[Optional[MismatchStats]]] = None,
     use_mse_clip: bool = True,
     max_int8_crest: Optional[float] = 16.0,
+    scale_dtype: torch.dtype = torch.float16,
     device: torch.device = torch.device("cpu"),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     """Encode 2D ``(N, K)`` or 3D ``(E, N, K)`` tensor into exact MLX-ABI affine uint32/fp16.
@@ -920,6 +930,8 @@ def encode_tensor_affine_torch(
     is_3d = w_t.ndim == 3
     w3 = w_t.float() if is_3d else w_t.float().unsqueeze(0)
     E, N, K = w3.shape
+    # NumPy has no bfloat16, so BF16 scales travel as float32 (exact); the caller stores them as BF16.
+    np_dtype = np.float16 if scale_dtype == torch.float16 else np.float32
 
     # Fast Apple Silicon MLX path for uncalibrated RTN (e.g. 20.48B SSD PLE n-gram shards)
     if not use_mse_clip and (stats_list is None or all(s is None for s in stats_list)):
@@ -930,8 +942,9 @@ def encode_tensor_affine_torch(
             wq, sc, bi = mx.quantize(w_mx, group_size=group_size, bits=bits)
             mx.eval(wq, sc, bi)
             packed = np.asarray(wq, dtype=np.uint32)
-            scales = np.asarray(sc.astype(mx.float16), dtype=np.float16)
-            biases = np.asarray(bi.astype(mx.float16), dtype=np.float16)
+            mx_dtype = mx.float16 if scale_dtype == torch.float16 else mx.bfloat16
+            scales = np.asarray(sc.astype(mx_dtype).astype(mx.float32), dtype=np_dtype)
+            biases = np.asarray(bi.astype(mx_dtype).astype(mx.float32), dtype=np_dtype)
             return packed, scales, biases, {
                 "methods": {"MLX_RTN": E},
                 "int8_crest_p50": 0.0,
@@ -951,12 +964,12 @@ def encode_tensor_affine_torch(
         for r0 in range(0, total_rows, chunk_rows):
             sub = flat[r0 : r0 + chunk_rows].to(device=device)
             if use_mse_clip:
-                q_raw, sc, bi, _ = affine_mse_clip_torch(sub, bits, group_size, scale_dtype=torch.float16)
+                q_raw, sc, bi, _ = affine_mse_clip_torch(sub, bits, group_size, scale_dtype=scale_dtype)
             else:
-                q_raw, sc, bi, _ = affine_rtn_raw_torch(sub, bits, group_size, scale_dtype=torch.float16)
+                q_raw, sc, bi, _ = affine_rtn_raw_torch(sub, bits, group_size, scale_dtype=scale_dtype)
             pk_chunks.append(pack_bitstream_torch(q_raw, bits).cpu().numpy())
-            sc_chunks.append(sc.cpu().to(torch.float16).numpy())
-            bi_chunks.append(bi.cpu().to(torch.float16).numpy())
+            sc_chunks.append(sc.float().cpu().numpy())
+            bi_chunks.append(bi.float().cpu().numpy())
             r_rms = torch.sqrt((sub * sub).mean(dim=-1)).clamp_min(1e-12)
             cr = affine_stage1_int8_crest(sc, bi, r_rms, bits)
             crest_p50s.append(cr["p50"])
@@ -965,7 +978,7 @@ def encode_tensor_affine_torch(
         packed = np.concatenate(pk_chunks, axis=0).reshape(E, N, -1)
         scales = np.concatenate(sc_chunks, axis=0).reshape(E, N, -1)
         biases = np.concatenate(bi_chunks, axis=0).reshape(E, N, -1)
-        return packed.astype(np.uint32), scales.astype(np.float16), biases.astype(np.float16), {
+        return packed.astype(np.uint32), scales.astype(np_dtype), biases.astype(np_dtype), {
             "methods": {"MSE_CLIP_LS" if use_mse_clip else "RTN": E},
             "int8_crest_p50": float(np.median(crest_p50s)) if crest_p50s else 0.0,
             "int8_crest_p95": float(np.percentile(crest_p95s, 95)) if crest_p95s else 0.0,
@@ -986,7 +999,7 @@ def encode_tensor_affine_torch(
                 st,
                 bits=bits,
                 group_size=group_size,
-                scale_dtype=torch.float16,
+                scale_dtype=scale_dtype,
                 max_int8_crest=max_int8_crest,
             )
             methods[rep["selected"]] += 1
@@ -994,7 +1007,7 @@ def encode_tensor_affine_torch(
             crest_p95s.append(float(rep["int8_crest_p95"]))
             crest_maxs.append(float(rep["int8_crest_max"]))
         elif use_mse_clip:
-            q_raw, sc, bi, _ = affine_mse_clip_torch(we, bits, group_size, scale_dtype=torch.float16)
+            q_raw, sc, bi, _ = affine_mse_clip_torch(we, bits, group_size, scale_dtype=scale_dtype)
             pk = pack_bitstream_torch(q_raw, bits).cpu().numpy()
             methods["MSE_CLIP_LS"] += 1
             r_rms = torch.sqrt((we * we).mean(dim=-1)).clamp_min(1e-12)
@@ -1003,7 +1016,7 @@ def encode_tensor_affine_torch(
             crest_p95s.append(cr["p95"])
             crest_maxs.append(cr["max"])
         else:
-            q_raw, sc, bi, _ = affine_rtn_raw_torch(we, bits, group_size, scale_dtype=torch.float16)
+            q_raw, sc, bi, _ = affine_rtn_raw_torch(we, bits, group_size, scale_dtype=scale_dtype)
             pk = pack_bitstream_torch(q_raw, bits).cpu().numpy()
             methods["RTN"] += 1
             r_rms = torch.sqrt((we * we).mean(dim=-1)).clamp_min(1e-12)
@@ -1012,8 +1025,8 @@ def encode_tensor_affine_torch(
             crest_p95s.append(cr["p95"])
             crest_maxs.append(cr["max"])
         packed_list.append(pk)
-        scale_list.append(sc.cpu().to(torch.float16).numpy())
-        bias_list.append(bi.cpu().to(torch.float16).numpy())
+        scale_list.append(sc.float().cpu().numpy())
+        bias_list.append(bi.float().cpu().numpy())
 
     packed = np.stack(packed_list, axis=0) if is_3d else packed_list[0]
     scales = np.stack(scale_list, axis=0) if is_3d else scale_list[0]
@@ -1024,7 +1037,7 @@ def encode_tensor_affine_torch(
         "int8_crest_p95": float(np.percentile(crest_p95s, 95)) if crest_p95s else 0.0,
         "int8_crest_max": float(max(crest_maxs)) if crest_maxs else 0.0,
     }
-    return packed.astype(np.uint32), scales.astype(np.float16), biases.astype(np.float16), report
+    return packed.astype(np.uint32), scales.astype(np_dtype), biases.astype(np_dtype), report
 
 
 @torch.no_grad()
@@ -1364,6 +1377,7 @@ def _build_dspark_jangt_sidecar(
     dspark_kbits: float,
     page_align: int,
     dev: torch.device,
+    mxfp8_scale_suffix: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build ``odir/dspark/dspark.safetensors`` using JANGT (never JANGH) for routed experts + MXFP8/BF16 trunk."""
     ddir = odir / "dspark"
@@ -1430,7 +1444,11 @@ def _build_dspark_jangt_sidecar(
         out_tensors[k] = raw_t.detach().cpu().contiguous()
         sk = info.get("scale_key")
         if sk:
-            out_tensors[sk] = load_raw_fn(sk).detach().cpu().contiguous()
+            out_sk, scale_t = sk, load_raw_fn(sk)
+            if mxfp8_scale_suffix and info.get("native_format") in ("mxfp8", "fp8_block") and k.endswith(".weight"):
+                out_sk = k[: -len(".weight")] + mxfp8_scale_suffix
+                scale_t = _per_row_mxfp8_scales(scale_t, int(info["shape"][0]))
+            out_tensors[out_sk] = scale_t.detach().cpu().contiguous()
             if info.get("native_format") in ("mxfp8", "fp8_block"):
                 base = k[: -len(".weight")] if k.endswith(".weight") else k
                 quant_entries[base] = {"mode": "mxfp8"}
@@ -1583,6 +1601,7 @@ def convert_model_janght(
     src_cfg = json.loads((mdir / "config.json").read_text())
     tcfg = src_cfg.get("text_config") if isinstance(src_cfg.get("text_config"), dict) else src_cfg
 
+    affine_dtype = getattr(torch, family.affine_scale_dtype)
     shard_handles: dict[str, Any] = {}
 
     def _load_raw(key: str) -> torch.Tensor:
@@ -1853,7 +1872,11 @@ def convert_model_janght(
             writer.add(out_key, _load_raw(src_key))
             sk = native_meta["scale_key"]
             out_sk = base + sk[len(src_key[: -len(".weight")]) :] if src_key.endswith(".weight") and sk.startswith(src_key[: -len(".weight")]) else sk
-            writer.add(out_sk, _load_raw(sk))
+            scale_t = _load_raw(sk)
+            if family.mxfp8_scale_suffix:
+                out_sk = base + family.mxfp8_scale_suffix
+                scale_t = _per_row_mxfp8_scales(scale_t, int(native_meta["shape"][0]))
+            writer.add(out_sk, scale_t)
             quant_block[base] = {"mode": "mxfp8"}
             method_counts["MXFP8_EXACT"] += 1
         elif mode == "mxfp4_i8" and native_meta and native_meta.get("native_format") == "mxfp4" and native_meta.get("scale_key"):
@@ -1942,11 +1965,12 @@ def convert_model_janght(
                 stats_list=st_l,
                 use_mse_clip=eff_mse_clip,
                 max_int8_crest=gptq_crest_cap if role != "ple_table" else None,
+                scale_dtype=affine_dtype,
                 device=dev,
             )
             writer.add(base + ".weight", pk)
-            writer.add(base + ".scales", sc)
-            writer.add(base + ".biases", bi)
+            writer.add(base + ".scales", torch.from_numpy(sc).to(affine_dtype))
+            writer.add(base + ".biases", torch.from_numpy(bi).to(affine_dtype))
             quant_block[base] = {"mode": "affine", "group_size": gs, "bits": bits}
             for mk, mv in rep["methods"].items():
                 method_counts[f"AFFINE:{mk}"] += mv
@@ -2104,6 +2128,7 @@ def convert_model_janght(
             dspark_kbits=dspark_kbits,
             page_align=page_align,
             dev=dev,
+            mxfp8_scale_suffix=family.mxfp8_scale_suffix,
         )
         drafter_quant_bytes += int(dspark_report["bytes"])
 

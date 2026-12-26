@@ -87,6 +87,11 @@ class FamilySpec:
         "ngram_heads_offsets",
         "ngram_heads_vocab_sizes",
     )
+    # Regexes for tensors the runtime reads at source precision (never quantized)
+    source_precision_regex: tuple[str, ...] = ()
+    # Dtype for affine group scales/biases, and output suffix for native MXFP8 scales (None = keep source name)
+    affine_scale_dtype: str = "float16"
+    mxfp8_scale_suffix: Optional[str] = None
     # Per-role minimum effective bit floors (overrides ROLE_MIN_EFFECTIVE_BITS)
     role_min_bits: dict[str, float] = field(default_factory=dict)
     # Architecture dimensions extracted from config.json
@@ -386,6 +391,15 @@ def detect_family(
             native_fp4_source=native_fp4,
             native_fp8_trunk=native_fp8,
             ple_excluded_from_bpw=has_engram,
+            source_precision_regex=(
+                r"\.hc_(attn|ffn)_(fn|scale|base)$",
+                r"^layers\.\d+\.ffn\.gate\.weight$",
+                r"\.attn\.compressor\.(wkv|wgate)\.weight$",
+                r"\.attn\.indexer\.(wk|weights_proj)\.weight$",
+                r"^layers\.\d+\.engram\.(q_weight|k_weight)$",
+            ),
+            affine_scale_dtype="bfloat16",
+            mxfp8_scale_suffix=".scales",
             role_min_bits={
                 "router": 8.0,
                 "lm_head": 6.0,
@@ -397,7 +411,7 @@ def detect_family(
                 "shared_expert": 6.0,
                 "hyper_connection": 8.0,
                 "vision_aligner": 6.0,
-                "vision": 4.0,
+                "vision": 6.0,
             },
             num_layers=num_layers,
             hidden_size=hidden_size,
@@ -1122,6 +1136,15 @@ def classify_tensor_role(
 
     if nl.startswith("mtp.") or ".mtp." in nl:
         return "drafter", layer_idx
+    if family.family == "deepseek_v4":
+        # DeepSeek-V4.1 native names: the vocab tables are bare `embed.` / `head.`, and `layers.N.engram.wkv`
+        # is a resident FP8 projection (only `engram.embed` is an on-disk table).
+        if nl == "embed.weight":
+            return "embed", None
+        if nl == "head.weight":
+            return "lm_head", None
+        if re.search(r"^layers\.\d+\.engram\.(wkv|q_weight|k_weight)", nl):
+            return "mla_latent", layer_idx
     if ".ngram_embedding." in nl or ".ple_embedding." in nl or "engram." in nl:
         return "ple_table", layer_idx
     if any(p in nl for p in ("aligner.", "vision_aligner", "vision_projection", "multi_modal_projector", "mm_projector", "visual.merger", ".merger.")):
