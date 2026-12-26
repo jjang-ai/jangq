@@ -162,7 +162,7 @@ def main() -> int:
         kls.append(kl)
         tops.append((r.argmax(-1) == t.argmax(-1)).astype(np.float32))
         n += len(kl)
-        print(f"    test {i+1}/{len(ids_all)}  KL={kl.mean():.4f}", flush=True)
+        print(f"    test {i+1}/{n_prompts}  KL={kl.mean():.4f}", flush=True)
     kl = np.concatenate(kls)
     top = np.concatenate(tops)
     print(f"\n  bundle: {a.bundle}")

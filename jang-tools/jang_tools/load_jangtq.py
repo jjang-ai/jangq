@@ -38,7 +38,7 @@ Architectures supported:
 See the JANGTQ section of the project docs for full architecture, math,
 kernel inventory, and known traps.
 """
-import json, gc, os, re
+import json, gc, os, re, warnings
 from pathlib import Path
 
 import mlx.core as mx
@@ -256,7 +256,6 @@ def load_jangtq_model(model_path, skip_params_eval=False):
     except Exception as _e:
         # Newer model_types (e.g. deepseek_v4) may trip transformers' config
         # validation. Fall back to direct PreTrainedTokenizerFast from tokenizer.json.
-        import warnings
         warnings.warn(f"load_tokenizer failed ({_e}); using PreTrainedTokenizerFast fallback")
         from transformers import PreTrainedTokenizerFast
         import os
