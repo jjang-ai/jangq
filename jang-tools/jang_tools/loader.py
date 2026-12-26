@@ -662,7 +662,7 @@ def _load_jang_v2(path: Path, jang_cfg: dict):
     # because the rotated weights have fewer outliers.
     _has_hadamard = jang_cfg.get("quantization", {}).get("hadamard_rotation", False)
     if _has_hadamard:
-        _patch_hadamard_rotation(model)
+        _patch_hadamard_rotation(model, jang_cfg["quantization"])
         logger.info("  Hadamard rotation enabled: input pre-rotation on quantized layers")
 
     elapsed = time.perf_counter() - start
@@ -960,6 +960,9 @@ def _load_jang_v2_vlm(path: Path, jang_cfg: dict):
     if _n_experts >= 512 and _hidden >= 4096:
         model.set_dtype(mx.bfloat16)
         logger.info(f"  bfloat16 enabled: {_n_experts} experts, hidden={_hidden}")
+
+    if jang_cfg.get("quantization", {}).get("hadamard_rotation"):
+        _patch_hadamard_rotation(model, jang_cfg["quantization"])
 
     mx.eval(model.parameters())
     # ── TurboQuant for VLM (patch language_model, not top-level model) ──
@@ -1748,7 +1751,7 @@ def _stack_per_expert_weights(weights, config):
         logger.info(f"  Stacked {len(expert_groups)} expert groups into QuantizedSwitchLinear format")
 
 
-def _patch_hadamard_rotation(model):
+def _patch_hadamard_rotation(model, quant=None):
     """
     Wrap quantized linear layers with Hadamard input pre-rotation.
 
@@ -1793,53 +1796,29 @@ def _patch_hadamard_rotation(model):
         _wrapped_classes[cls] = HadamardQuantizedLinear
         return HadamardQuantizedLinear
 
-    def _iter_children(module):
-        if isinstance(module, (list, tuple)):
-            for idx, child in enumerate(module):
-                yield str(idx), child
-            return
-        if isinstance(module, dict):
-            for key, child in module.items():
-                yield str(key), child
-            return
-        if hasattr(module, "items"):
-            try:
-                for key, child in module.items():
-                    yield str(key), child
-            except Exception:
-                return
+    linear_types = (nn.QuantizedLinear,)
+    try:
+        from mlx_lm.models.switch_layers import QuantizedSwitchLinear
+        linear_types += (QuantizedSwitchLinear,)
+    except ImportError:
+        pass
 
-    def _wrap_linear(module, name_path):
-        """Recursively find and wrap QuantizedLinear layers."""
-        for attr_name, child in _iter_children(module):
-            child_path = f"{name_path}.{attr_name}" if name_path else attr_name
-            child_path_l = child_path.lower()
-
-            # Skip: embeddings, norms, gates (not rotated during conversion)
-            if (
-                attr_name == "gate"
-                or ".gate." in child_path_l
-                or any(skip in child_path_l for skip in ["embed", "lm_head", "norm"])
-            ):
-                continue
-
-            if isinstance(child, nn.QuantizedLinear):
-                # Only rotate 3-bit+ layers (2-bit has too few levels to benefit)
-                if child.bits < 3:
-                    continue
-                in_dim = child.weight.shape[-1] * (32 // child.bits)
-                signs = _get_signs(in_dim)
-                object.__setattr__(child, "_hadamard_signs", signs)
-                object.__setattr__(child, "__class__", _make_wrapped_class(type(child)))
-            elif hasattr(child, "items") or isinstance(child, (list, tuple, dict)):
-                # Recurse into submodules
-                _wrap_linear(child, child_path)
-
-    # Walk model tree
-    layers = model.model.layers if hasattr(model, "model") else getattr(model, "layers", [])
-    for i, layer in enumerate(layers):
-        if layer is not None:
-            _wrap_linear(layer, f"layers.{i}")
+    quant = quant or {}
+    manifest = quant.get("tensor_quantization_manifest") or {}
+    for name, child in model.named_modules():
+        if not isinstance(child, linear_types) or child.bits < 3:
+            continue
+        # Apply the converter's exclusions to the name before splitting/renaming.
+        key = name.replace(".experts.switch_glu.", ".switch_mlp.")
+        source = manifest.get(key, {}).get("source_tensor", key + ".weight")
+        if any(s in source.lower() for s in ("embed", "lm_head", "norm", ".gate.")):
+            continue
+        # The explicit gate/up split quantizes both halves before rotation.
+        if quant.get("split_gate_up_quant") and source.endswith(".mlp.experts.gate_up_proj"):
+            continue
+        in_dim = child.weight.shape[-1] * 32 // child.bits
+        object.__setattr__(child, "_hadamard_signs", _get_signs(in_dim))
+        object.__setattr__(child, "__class__", _make_wrapped_class(type(child)))
 
     logger.info(f"  Hadamard signs cached for dims: {sorted(_signs_cache.keys())}")
 
