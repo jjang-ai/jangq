@@ -57,7 +57,7 @@ def main():
                "seconds": round(time.time() - t0), "top": res[:15],
                "best_by_family": {f: next((r for r in res if r["family"] == f), None) for f in FAMILIES}}
     with open(a.out, "w") as _fh:
-    json.dump(summary, _fh, indent=1)
+        json.dump(summary, _fh, indent=1)
     for r in res[:10]:
         print(r["family"], r["ops"], r["levels"], {k: round(v, 4) for k, v in r.items() if k.startswith("mse_") or k.startswith("vs_")})
 
