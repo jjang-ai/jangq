@@ -20,6 +20,8 @@ _state: dict = {}
 
 
 def setup_module(_):
+    if not BUNDLE.exists():
+        pytest.skip(f"Local Ling-3 bundle not present: {BUNDLE}")
     _state["tok"] = AutoTokenizer.from_pretrained(BUNDLE, trust_remote_code=True)
     _state["m"] = load_quantized(BUNDLE)
     txt = _state["tok"].apply_chat_template(

@@ -197,7 +197,7 @@ def _quantize_sidecar_drafter_safetensors(
     return quant_entries
 
 _EXPERT_UNSTACKED_RE = re.compile(
-    r"^(.*(?:\.experts))\.(\d+)\.(w1|w2|w3|gate_proj|up_proj|down_proj)\.weight$"
+    r"^(.*(?:\.experts))\.(\d+)\.(w1|w2|w3|gate_proj|up_proj|down_proj)\.(?:weight|weight_packed)$"
 )
 _PROJ_CANONICAL = {
     "w1": "gate_proj",
@@ -251,9 +251,16 @@ def jangtq_v2_header(
 
 
 def _find_sibling_scale_key(name: str, all_keys: Mapping[str, Any]) -> Optional[str]:
-    """Locate the matching FP8 / MXFP4 sibling scale tensor for ``name``, if any."""
+    """Locate the matching FP8 / MXFP4 / NVFP4 sibling scale tensor for ``name``, if any."""
     cands: list[str] = [name + "_scale", name + "_scale_inv"]
-    if name.endswith(".weight"):
+    if name.endswith(".weight_packed"):
+        base = name[: -len(".weight_packed")]
+        cands = [
+            base + ".weight_scale",
+            base + ".scale",
+            base + ".weight_scale_inv",
+        ] + cands
+    elif name.endswith(".weight"):
         base = name[: -len(".weight")]
         cands = [
             base + ".scale",
@@ -265,6 +272,28 @@ def _find_sibling_scale_key(name: str, all_keys: Mapping[str, Any]) -> Optional[
     for c in cands:
         if c in all_keys:
             return c
+    return None
+
+
+def _find_sibling_global_scale_key(name: str, all_keys: Mapping[str, Any]) -> Optional[str]:
+    """Locate NVFP4 ``weight_global_scale`` sibling for ``name``, if any."""
+    for suffix in (".weight_packed", ".weight"):
+        if name.endswith(suffix):
+            base = name[: -len(suffix)]
+            for cand in (base + ".weight_global_scale", base + ".global_scale"):
+                if cand in all_keys:
+                    return cand
+    return None
+
+
+def _find_sibling_input_scale_key(name: str, all_keys: Mapping[str, Any]) -> Optional[str]:
+    """Locate NVFP4 ``input_global_scale`` / ``input_scale`` sibling for ``name``, if any."""
+    for suffix in (".weight_packed", ".weight"):
+        if name.endswith(suffix):
+            base = name[: -len(suffix)]
+            for cand in (base + ".input_global_scale", base + ".input_scale"):
+                if cand in all_keys:
+                    return cand
     return None
 
 
@@ -298,12 +327,15 @@ def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]],
                 "logical_shape": list(shp),
                 "native_format": None,
                 "scale_key": None,
+                "global_scale_key": None,
+                "input_scale_key": None,
                 "is_scale_sibling": False,
             }
             if k not in wm:
                 wm[k] = fname
 
-    # Link native MXFP4 (U8 nibbles + E8M0/U8 scale) and FP8 (F8_E4M3 + E8M0/F32 scale) siblings
+    # Link native NVFP4 (U8 nibbles + F8_E4M3 g16 scale + F32 weight_global_scale),
+    # MXFP4 (U8 nibbles + E8M0/U8 g32 scale), and FP8 (F8_E4M3 + E8M0/F32 scale) siblings
     for k, info in meta.items():
         dt = info["dtype"].upper()
         shp = info["shape"]
@@ -314,7 +346,20 @@ def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]],
             continue
         s_info = meta[sk]
         s_shp = s_info["shape"]
-        if dt in ("U8", "I8") and len(s_shp) == len(shp) and s_shp[:-1] == shp[:-1] and s_shp[-1] * 16 == shp[-1]:
+        gsk = _find_sibling_global_scale_key(k, meta)
+        isk = _find_sibling_input_scale_key(k, meta)
+        if dt in ("U8", "I8") and len(s_shp) == len(shp) and s_shp[:-1] == shp[:-1] and s_shp[-1] * 8 == shp[-1]:
+            info["native_format"] = "nvfp4"
+            info["scale_key"] = sk
+            info["global_scale_key"] = gsk
+            info["input_scale_key"] = isk
+            info["logical_shape"] = shp[:-1] + [shp[-1] * 2]
+            s_info["is_scale_sibling"] = True
+            if gsk is not None:
+                meta[gsk]["is_scale_sibling"] = True
+            if isk is not None:
+                meta[isk]["is_scale_sibling"] = True
+        elif dt in ("U8", "I8") and len(s_shp) == len(shp) and s_shp[:-1] == shp[:-1] and s_shp[-1] * 16 == shp[-1]:
             info["native_format"] = "mxfp4"
             info["scale_key"] = sk
             info["logical_shape"] = shp[:-1] + [shp[-1] * 2]
@@ -344,8 +389,31 @@ def _dequant_native_fp_tensor(
     raw_t: torch.Tensor,
     scale_t: Optional[torch.Tensor],
     native_fmt: Optional[str],
+    global_scale_t: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Dequantize native MXFP4 / MXFP8 / block-FP8 weight tensor to float32."""
+    """Dequantize native NVFP4 / MXFP4 / MXFP8 / block-FP8 weight tensor to float32."""
+    if native_fmt == "nvfp4":
+        if scale_t is None:
+            raise ValueError("NVFP4 weight requires sibling FP8 E4M3 scale tensor")
+        u8 = raw_t.view(torch.uint8)
+        lut = torch.from_numpy(E2M1_FLOAT).to(device=u8.device, dtype=torch.float32)
+        lo = lut[(u8 & 0x0F).long()]
+        hi = lut[((u8 >> 4) & 0x0F).long()]
+        vals = torch.stack([lo, hi], dim=-1).reshape(*u8.shape[:-1], u8.shape[-1] * 2)
+        if scale_t.dtype == torch.uint8:
+            sf = scale_t.view(torch.float8_e4m3fn).to(device=u8.device, dtype=torch.float32)
+        else:
+            sf = scale_t.to(device=u8.device, dtype=torch.float32)
+        if global_scale_t is not None:
+            wgs = global_scale_t.to(device=u8.device, dtype=torch.float32)
+            # compressed-tensors NVFP4 stores reciprocal weight_global_scale (s2 = 1 / wgs)
+            inv_wgs = torch.where(wgs.abs() > 1e-30, 1.0 / wgs, torch.ones_like(wgs))
+            while inv_wgs.ndim < sf.ndim:
+                inv_wgs = inv_wgs.unsqueeze(-1)
+            sf = sf * inv_wgs
+        G = sf.shape[-1]
+        return (vals.reshape(*vals.shape[:-1], G, 16) * sf.unsqueeze(-1)).reshape(*vals.shape)
+
     if native_fmt == "mxfp4":
         if scale_t is None:
             raise ValueError("MXFP4 weight requires sibling E8M0 scale tensor")
@@ -520,8 +588,12 @@ def _build_unit_options(
         nb_fp4 = (n_elems // 2) + (n_elems // 128) + E * N * 4
         opts.append(FormatOption("mxfp4_i8", nb_fp4, sensitivity * 0.00002, nb_fp4 * 8.0 / n_elems, "fp4_i8"))
 
-    # Affine options available for every role
-    affine_bits = (3, 4, 6, 8) if role in ("routed_gu", "routed_dn", "dense_gu", "dense_dn") else (4, 6, 8)
+    # Affine options available for every role (include 2-bit for routed experts in affine/2K mode)
+    affine_bits = (
+        (2, 3, 4, 6, 8)
+        if (role in ("routed_gu", "routed_dn") and mode == "affine")
+        else ((3, 4, 6, 8) if role in ("routed_gu", "routed_dn", "dense_gu", "dense_dn") else (4, 6, 8))
+    )
     for b in affine_bits:
         gs = 32 if (K < 128 or role == "ple_table") else 64
         if K % gs != 0:
@@ -639,8 +711,13 @@ def plan_model_janght(
         # SSD PLE / Engram tables are handled separately & excluded from resident whole-model bpw
         if role == "ple_table":
             excluded_ple_params += n_elems
-            if _is_force_keep_tensor(name, shape, dtype, family, nfmt):
-                excluded_ple_bytes += n_elems * 2
+            if _is_force_keep_tensor(name, shape, dtype, family, nfmt) or family.ple_quant_bits >= 16:
+                bpe = 4 if dtype.upper() == "F32" else 2
+                excluded_ple_bytes += n_elems * bpe
+                if family.ple_isolated_shards:
+                    ple_tensors.append(name)
+                else:
+                    keep_tensors.append(name)
             else:
                 excluded_ple_bytes += _affine_bytes(n_elems, family.ple_quant_bits, family.ple_quant_group_size)
                 ple_tensors.append(name)
@@ -758,7 +835,9 @@ def plan_model_janght(
     for tname in keep_tensors:
         tensor_specs[tname] = {"mode": "keep"}
     for tname in ple_tensors:
-        if ple_mode == "keep":
+        if ple_mode == "keep" or family.ple_quant_bits >= 16 or _is_force_keep_tensor(
+            tname, meta[tname]["logical_shape"], meta[tname]["dtype"], family, meta[tname].get("native_format")
+        ):
             tensor_specs[tname] = {"mode": "keep", "isolated_ple": True}
         elif ple_mode == "q8":
             tensor_specs[tname] = {"mode": "affine", "bits": 8, "group_size": family.ple_quant_group_size, "isolated_ple": True}
@@ -771,11 +850,24 @@ def plan_model_janght(
                 "group_size": family.ple_quant_group_size,
                 "isolated_ple": True,
             }
+    dfly_mode_plan = str(overrides.get("dfly_mode") or "auto").strip().lower()
     for tname in drafter_tensors:
         if mtp_mode == "strip" and (tname.startswith("mtp.") or ".mtp." in tname):
             tensor_specs[tname] = {"mode": "skip", "drafter": True}
+        elif dfly_mode_plan == "strip" and ("dfly_layers." in tname):
+            tensor_specs[tname] = {"mode": "skip", "drafter": True}
         elif family.dspark_separate_sidecar:
             tensor_specs[tname] = {"mode": "dspark_sidecar", "drafter": True}
+        elif "dfly_layers." in tname:
+            if dfly_mode_plan == "keep":
+                tensor_specs[tname] = {"mode": "keep", "drafter": True}
+            elif dfly_mode_plan in ("q8", "q6", "q4"):
+                dbits = int(dfly_mode_plan[1:])
+                tensor_specs[tname] = {"mode": "affine", "bits": dbits, "group_size": 64, "drafter": True}
+            else:
+                eff_bpw = float(target_bpw if target_bpw is not None else 4.0)
+                dbits = 8 if eff_bpw >= 3.5 else 6
+                tensor_specs[tname] = {"mode": "affine", "bits": dbits, "group_size": 64, "drafter": True}
         elif mtp_mode in ("q8", "q6", "q4"):
             mbits = int(mtp_mode[1:])
             tensor_specs[tname] = {"mode": "affine", "bits": mbits, "group_size": 64, "drafter": True}
@@ -954,8 +1046,8 @@ def encode_tensor_affine_torch(
                 "int8_crest_p95": 0.0,
                 "int8_crest_max": 0.0,
             }
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ImportError) as exc:
+            print(f"  [janght_builder] MLX RTN fast-path unavailable ({exc}); falling back to PyTorch", file=sys.stderr)
 
     # Batched GPU/CPU path for uncalibrated 3D expert banks (15-20x faster than E sequential launches)
     if is_3d and (stats_list is None or all(s is None for s in stats_list)):
@@ -1658,17 +1750,26 @@ def _check_calibration_dir(
 
     # (output key, source key, experts, input width) for every projection that can use calibration
     targets: dict[str, tuple[str, int, int]] = {}
+    stack_affine_hy4 = family.family == "hy_v4_flash"
     for k, spec in tensor_specs.items():
         if k not in meta or spec.get("mode") not in ("affine", "jangt", "jangtq2") or spec.get("isolated_ple"):
             continue
         shape = meta[k]["logical_shape"]
         m = _EXPERT_UNSTACKED_RE.match(k)
-        if m and spec["mode"] in ("jangt", "jangtq2"):
-            out_key = f"{m.group(1)}.{_PROJ_CANONICAL[m.group(3)]}.weight"
+        if m and (spec["mode"] in ("jangt", "jangtq2") or (stack_affine_hy4 and spec["mode"] == "affine")):
+            proj = _PROJ_CANONICAL[m.group(3)]
+            if stack_affine_hy4 and proj in ("gate_proj", "up_proj"):
+                out_key = f"{m.group(1)}.gate_up_proj.weight"
+            else:
+                out_key = f"{m.group(1)}.{proj}.weight"
             first, n, width = targets.get(out_key, (k, 0, int(shape[-1])))
             if int(m.group(2)) < int(_EXPERT_UNSTACKED_RE.match(first).group(2)):
                 first = k
-            targets[out_key] = (first, n + 1, width)
+            if stack_affine_hy4 and proj == "up_proj":
+                # Count experts once for fused gate_up_proj
+                targets[out_key] = (first, n, width)
+            else:
+                targets[out_key] = (first, n + 1, width)
             continue
         for out_key, t in _sanitize_key_and_tensor(k, torch.empty(tuple(shape), device="meta"), family):
             targets[out_key] = (k, int(t.shape[0]) if t.ndim == 3 else 1, int(t.shape[-1]))
@@ -1773,8 +1874,10 @@ def convert_model_janght(
         nfmt = info.get("native_format")
         if nfmt:
             sk = info.get("scale_key")
+            gsk = info.get("global_scale_key")
             scale_t = _load_raw(sk) if sk else None
-            return _dequant_native_fp_tensor(raw_t, scale_t, nfmt)
+            gscale_t = _load_raw(gsk) if gsk else None
+            return _dequant_native_fp_tensor(raw_t, scale_t, nfmt, global_scale_t=gscale_t)
         return raw_t
 
     # Load activation stats once if provided
@@ -2173,20 +2276,68 @@ def convert_model_janght(
 
     def _process_keys(keys: list[str], is_ple_section: bool) -> None:
         nonlocal processed_keys_count
-        # Stack unstacked per-expert routed projections (e.g. DeepSeek experts.{e}.{w1,w3,w2})
-        # into one SwitchProj tensor when encoded as JANGT or JANGH (shared jt_su / stacked ABI).
+        # Stack unstacked per-expert routed projections (e.g. DeepSeek/Hy4 experts.{e}.{w1,w3,w2/gate,up,down})
+        # into 3D SwitchProj / fused gate_up_proj + down_proj tensors.
         grouped_rot_experts: dict[tuple[str, str], list[tuple[int, str]]] = {}
         scalar_keys: list[str] = []
+        stack_affine_hy4 = family.family == "hy_v4_flash"
         for k in keys:
             spec = tensor_specs.get(k, {"mode": "keep"})
             m = _EXPERT_UNSTACKED_RE.match(k)
-            if m and spec.get("mode") in ("jangt", "jangtq2"):
+            if m and (
+                spec.get("mode") in ("jangt", "jangtq2")
+                or (stack_affine_hy4 and spec.get("mode") == "affine")
+            ):
                 prefix, e_idx, proj = m.group(1), int(m.group(2)), _PROJ_CANONICAL[m.group(3)]
                 grouped_rot_experts.setdefault((prefix, proj), []).append((e_idx, k))
             else:
                 scalar_keys.append(k)
 
+        # For hy_v4_flash, TREX Hy4Plan executes 3D fused `experts.gate_up_proj` [E, 2*inter, latent]
+        # + `experts.down_proj` [E, latent, inter] natively at full Metal speed.
+        emitted_prefixes: set[tuple[str, str]] = set()
+        if stack_affine_hy4:
+            prefixes = sorted({p for p, _ in grouped_rot_experts})
+            for prefix in prefixes:
+                g_items = grouped_rot_experts.get((prefix, "gate_proj"))
+                u_items = grouped_rot_experts.get((prefix, "up_proj"))
+                if g_items and u_items and len(g_items) == len(u_items):
+                    g_items.sort(key=lambda x: x[0])
+                    u_items.sort(key=lambda x: x[0])
+                    g_spec = tensor_specs.get(g_items[0][1], {"mode": "keep"})
+                    u_spec = tensor_specs.get(u_items[0][1], {"mode": "keep"})
+                    if g_spec == u_spec:
+                        rep_key = g_items[0][1]
+                        role, layer_idx = classify_tensor_role(rep_key, family)
+                        n_exp = len(g_items)
+                        g0 = _load_logical(g_items[0][1])
+                        u0 = _load_logical(u_items[0][1])
+                        inter, latent = int(g0.shape[0]), int(g0.shape[1])
+                        fused = torch.empty((n_exp, 2 * inter, latent), dtype=torch.float32)
+                        fused[0, :inter, :].copy_(g0)
+                        fused[0, inter:, :].copy_(u0)
+                        del g0, u0
+                        for idx_e in range(1, n_exp):
+                            fused[idx_e, :inter, :].copy_(_load_logical(g_items[idx_e][1]))
+                            fused[idx_e, inter:, :].copy_(_load_logical(u_items[idx_e][1]))
+                        out_key = f"{prefix}.gate_up_proj.weight"
+                        _emit_encoded(
+                            out_key=out_key,
+                            src_key=rep_key,
+                            wt=fused,
+                            spec=g_spec,
+                            role=role,
+                            layer_idx=layer_idx,
+                            is_ple_section=is_ple_section,
+                        )
+                        del fused
+                        emitted_prefixes.add((prefix, "gate_proj"))
+                        emitted_prefixes.add((prefix, "up_proj"))
+                        processed_keys_count += len(g_items) + len(u_items)
+
         for (prefix, proj), items in sorted(grouped_rot_experts.items()):
+            if (prefix, proj) in emitted_prefixes:
+                continue
             items.sort(key=lambda x: x[0])
             rep_key = items[0][1]
             spec = tensor_specs.get(rep_key, {"mode": "keep"})
@@ -2202,6 +2353,8 @@ def convert_model_janght(
                 layer_idx=layer_idx,
                 is_ple_section=is_ple_section,
             )
+            del stacked
+            processed_keys_count += len(items)
 
         for src_key in scalar_keys:
             spec = tensor_specs.get(src_key, {"mode": "keep"})
@@ -2401,13 +2554,18 @@ def convert_model_janght(
                     sq.update(sidecar_quant_entries)
                     scfg["quantization"] = sq
                     scfg_path.write_text(json.dumps(scfg, indent=2) + "\n")
-                except Exception:
-                    pass
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    print(f"  [janght_builder] warning: could not update sidecar config {scfg_path}: {exc}", file=sys.stderr)
         if sub not in copied_sidecars:
             copied_sidecars.append(sub)
 
     # Build authoritative config.json + jang_config.json
     cfg = json.loads((mdir / "config.json").read_text())
+    # Strip stale source compressed-tensors / NVFP4 / MXFP4 quantization_config so runtimes
+    # read the emitted JANG `quantization` contract rather than the original source scheme.
+    cfg.pop("quantization_config", None)
+    if isinstance(cfg.get("text_config"), dict):
+        cfg["text_config"].pop("quantization_config", None)
     affine_entries = [v for v in quant_block.values() if "group_size" in v and "bits" in v]
     modal_g = Counter(v["group_size"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 64
     modal_b = Counter(v["bits"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 4
@@ -2569,8 +2727,8 @@ def convert_model_janght(
         caps = build_capabilities(jang_meta, cfg, odir)
         if caps is not None:
             jang_meta["capabilities"] = caps
-    except Exception:
-        pass
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"  [janght_builder] warning: could not stamp capabilities: {exc}", file=sys.stderr)
     cfg["jang_config"] = jang_meta
 
     (odir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")

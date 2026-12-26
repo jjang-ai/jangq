@@ -354,7 +354,8 @@ def main():
         q = kl_eval(model, ref, evals); sp = decode_speed(model, tok)
         q.update({"decode_tok_s": sp, "build_s": round(build_s), "mean_rel_err_H": float(np.mean(errs)) if errs else None})
         results[var] = q; print(var, json.dumps(q), flush=True)
-        json.dump(results, open(W / "results.json", "w"), indent=1)
+        with open(W / "results.json", "w") as _fh:
+    json.dump(results, _fh, indent=1)
 
 
 def _lin(w):

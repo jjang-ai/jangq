@@ -10,17 +10,40 @@ from jang_tools.stamp_qwen38_27b import resolve_mtp_tuning_depth, stamp
 
 
 def _bundle(tmp_path: Path, *, video: bool = True) -> Path:
+    import numpy as np
+    from safetensors.numpy import save_file
+
     bundle = tmp_path / "Qwen3.8-27B-JANG_4D"
     bundle.mkdir()
     (bundle / "config.json").write_text(json.dumps({
         "model_type": "qwen3_5",
         "vision_config": {"hidden_size": 1152},
-        "quantization": {"mode": "affine", "bits": 4},
+        "quantization": {
+            "mode": "affine",
+            "bits": 4,
+            "group_size": 64,
+            "language_model.lm_head": {"mode": "affine", "bits": 8, "group_size": 64},
+        },
     }))
     (bundle / "jang_config.json").write_text("{}\n")
     (bundle / "generation_config.json").write_text("{}\n")
+    shard = "model-00001-of-00001.safetensors"
+    save_file(
+        {
+            "mtp.fc.weight": np.zeros((4, 4), dtype=np.float16),
+            "language_model.lm_head.weight": np.zeros((8, 16), dtype=np.uint32),
+            "language_model.lm_head.scales": np.ones((8, 1), dtype=np.float16),
+            "language_model.lm_head.biases": np.zeros((8, 1), dtype=np.float16),
+        },
+        str(bundle / shard),
+    )
     (bundle / "model.safetensors.index.json").write_text(json.dumps({
-        "weight_map": {"mtp.fc.weight": "model-00001-of-00001.safetensors"},
+        "weight_map": {
+            "mtp.fc.weight": shard,
+            "language_model.lm_head.weight": shard,
+            "language_model.lm_head.scales": shard,
+            "language_model.lm_head.biases": shard,
+        },
     }))
     if video:
         (bundle / "video_preprocessor_config.json").write_text("{}\n")

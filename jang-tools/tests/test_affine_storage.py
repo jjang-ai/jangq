@@ -108,33 +108,41 @@ def test_one_to_two_bit_expansion_preserves_codes_exactly():
 
 def test_mlx_one_to_two_bit_expansion_matches_numpy():
     mx = pytest.importorskip("mlx.core")
+    prev = mx.default_device()
     mx.set_default_device(mx.cpu)
-    source = np.array(
-        [[0x01234567, 0x89ABCDEF], [0xAAAAAAAA, 0x55555555]], dtype=np.uint32
-    )
-    expanded = expand_packed_1bit_to_2bit_mlx(mx.array(source))
-    mx.eval(expanded)
-    assert np.array_equal(np.array(expanded), expand_packed_1bit_to_2bit_numpy(source))
+    try:
+        source = np.array(
+            [[0x01234567, 0x89ABCDEF], [0xAAAAAAAA, 0x55555555]], dtype=np.uint32
+        )
+        expanded = expand_packed_1bit_to_2bit_mlx(mx.array(source))
+        mx.eval(expanded)
+        assert np.array_equal(np.array(expanded), expand_packed_1bit_to_2bit_numpy(source))
+    finally:
+        mx.set_default_device(prev)
 
 
 def test_cpu_native_affine_matches_mlx_exactly():
     mx = pytest.importorskip("mlx.core")
+    prev = mx.default_device()
     mx.set_default_device(mx.cpu)
-    rng = np.random.default_rng(7)
-    source = (rng.standard_normal((11, 1152)) * 0.2).astype(np.float16)
+    try:
+        rng = np.random.default_rng(7)
+        source = (rng.standard_normal((11, 1152)) * 0.2).astype(np.float16)
 
-    packed, scales, biases, rel_l1 = quantize_native_affine_numpy(
-        source, bits=4, group_size=64, chunk_rows=3
-    )
-    mlx_packed, mlx_scales, mlx_biases = mx.quantize(
-        mx.array(source), group_size=64, bits=4
-    )
-    mx.eval(mlx_packed, mlx_scales, mlx_biases)
+        packed, scales, biases, rel_l1 = quantize_native_affine_numpy(
+            source, bits=4, group_size=64, chunk_rows=3
+        )
+        mlx_packed, mlx_scales, mlx_biases = mx.quantize(
+            mx.array(source), group_size=64, bits=4
+        )
+        mx.eval(mlx_packed, mlx_scales, mlx_biases)
 
-    assert np.array_equal(packed, np.array(mlx_packed))
-    assert np.array_equal(scales, np.array(mlx_scales))
-    assert np.array_equal(biases, np.array(mlx_biases))
-    assert 0 < rel_l1 < 0.1
+        assert np.array_equal(packed, np.array(mlx_packed))
+        assert np.array_equal(scales, np.array(mlx_scales))
+        assert np.array_equal(biases, np.array(mlx_biases))
+        assert 0 < rel_l1 < 0.1
+    finally:
+        mx.set_default_device(prev)
 
 
 def test_runtime_config_rewrites_only_affine_one_modules():

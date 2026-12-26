@@ -64,8 +64,8 @@ def probe_template(b: Path) -> dict:
     for e in EFFORT_CANDIDATES:
         try:
             r(u, reasoning_effort=e); efforts.append(e)
-        except Exception:
-            pass
+        except (ValueError, TypeError, RuntimeError):
+            continue
     default_effort = [e for e in efforts if r(u, reasoning_effort=e) == base]
     if len(default_effort) != 1:
         _fail(f"default reasoning effort ambiguous: no-kwarg render equals {default_effort}")
@@ -74,8 +74,8 @@ def probe_template(b: Path) -> dict:
         r(u, reasoning_effort="__not_an_effort__"); _fail("template accepts any reasoning_effort; efforts not enumerable")
     except StampError:
         raise
-    except Exception:
-        pass
+    except (ValueError, TypeError, RuntimeError):
+        off_ok = False
     # preserve_thinking: does a historical assistant turn keep its reasoning?
     hist = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1", "reasoning_content": "SECRET_REASONING"},
             {"role": "user", "content": "q2"}]
@@ -299,8 +299,8 @@ def stamp(a) -> dict:
         for f in sorted(Path(a.eval_dir).glob(f"*{a.profile}*.json")):
             try:
                 ev[f.stem] = json.loads(f.read_text())
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError):
+                continue
         jang["evaluation"] = ev
     jang["capabilities"] = {
         "has_vision": has_vision, "has_video": has_video, "has_audio": False,

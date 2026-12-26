@@ -647,6 +647,53 @@ def affine_stage1_int8_crest(
 
 
 @torch.no_grad()
+def _refine_affine_scales_hessian(
+    Q_codes: torch.Tensor,
+    W_ref: torch.Tensor,
+    H_diag: torch.Tensor,
+    s_cur: torch.Tensor,
+    b_cur: torch.Tensor,
+    group_size: int,
+    scale_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Closed-form weighted least-squares (scale, bias) refit for fixed affine integer codes.
+
+    Inspired by FOCUS coupled-relaxation / dual-granularity scale refinement: given discrete
+    GPTQ codes ``Q``, solves the exact Hessian-diagonal-weighted 2x2 normal equation per group
+    minimizing ``sum_{j in g} h_j (s * q_j + b - w_j)^2`` and quantizes ``(s, b)`` to ``scale_dtype``.
+    """
+    N, K = W_ref.shape
+    G = K // group_size
+    qf = Q_codes.float().reshape(N, G, group_size)
+    wf = W_ref.float().reshape(N, G, group_size)
+    hg = H_diag.float().clamp_min(1e-12).reshape(1, G, group_size)
+
+    sw = hg.sum(dim=-1)  # (1, G)
+    sq = (hg * qf).sum(dim=-1)  # (N, G)
+    sq2 = (hg * qf * qf).sum(dim=-1)
+    swq = (hg * wf * qf).sum(dim=-1)
+    sww = (hg * wf).sum(dim=-1)
+
+    det = sw * sq2 - sq * sq
+    s_opt = (sw * swq - sq * sww) / det.clamp_min(1e-20)
+    b_opt = (sww - s_opt * sq) / sw.clamp_min(1e-20)
+
+    valid = (det > 1e-14) & torch.isfinite(s_opt) & torch.isfinite(b_opt) & (s_opt > 1e-12)
+    s_new = torch.where(valid, s_opt.to(scale_dtype), s_cur)
+    b_new = torch.where(valid, b_opt.to(scale_dtype), b_cur)
+
+    dq_old = qf * s_cur.float().unsqueeze(-1) + b_cur.float().unsqueeze(-1)
+    dq_new = qf * s_new.float().unsqueeze(-1) + b_new.float().unsqueeze(-1)
+    err_old = (hg * (dq_old - wf).pow(2)).sum(dim=-1)
+    err_new = (hg * (dq_new - wf).pow(2)).sum(dim=-1)
+    take = torch.isfinite(err_new) & (err_new < err_old)
+    s_out = torch.where(take, s_new, s_cur)
+    b_out = torch.where(take, b_new, b_cur)
+    dq_out = (qf * s_out.float().unsqueeze(-1) + b_out.float().unsqueeze(-1)).reshape(N, K)
+    return s_out, b_out, dq_out
+
+
+@torch.no_grad()
 def affine_mismatch_gptq(
     W: torch.Tensor,
     stats: MismatchStats,
@@ -735,6 +782,24 @@ def affine_mismatch_gptq(
                 best_loss = loss_mm
                 best_q, best_s, best_b = mm_q, mm_s, mm_b
                 best_crest = mm_crest
+
+    # Post-rounding Hessian-weighted closed-form scale/bias refinement (FOCUS-style)
+    # Strictly accepted only if exact mismatch loss improves AND INT8 crest stays capped.
+    if bits <= 4:
+        W_ref_scale = (W32 + alpha * (W32 @ P.T)) if best_sel == "MISMATCH_GPTQ" else W32
+        h_diag = torch.diagonal(H_q).clamp_min(1e-12)
+        ref_s, ref_b, ref_dq = _refine_affine_scales_hessian(
+            best_q, W_ref_scale, h_diag, best_s, best_b, group_size, scale_dtype
+        )
+        loss_ref = mismatch_objective_loss(ref_dq, W32, H_q, C, D)
+        del ref_dq
+        if math.isfinite(loss_ref) and loss_ref < best_loss:
+            ref_crest = affine_stage1_int8_crest(ref_s, ref_b, row_rms, bits)
+            if ref_crest["p95"] <= crest_cap:
+                best_loss = loss_ref
+                best_s, best_b = ref_s, ref_b
+                best_crest = ref_crest
+                best_sel = f"{best_sel}+SCALE_REFIT"
 
     packed = pack_bitstream_torch(best_q, bits).cpu().numpy()
     report = {

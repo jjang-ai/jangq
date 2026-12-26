@@ -1,5 +1,12 @@
 # jang-tools Changelog
 
+## 2.7.1
+
+- Added native `compressed-tensors` NVFP4 (`nvfp4-pack-quantized`) detection and E2M1 dequantization, full `hy_v4_flash` family support (3D stacked `experts.gate_up_proj` + `experts.down_proj`, isolated BF16 SSD Engram shards, inline DFly2.1 & ViT quantization, clamped-SwiGLU fold guard), and 2-bit affine routed-expert planning.
+- Added post-rounding Hessian-weighted closed-form `(scale, bias)` least-squares refinement in `affine_mismatch_gptq` guarded by exact mismatch loss and Stage-1 INT8 NAX crest cap.
+- Landed pipeline & CLI fixes: shared `jt_su` for split `gate_proj`/`up_proj`, DeepSeek-V4.1 CUDA bundle layout alignment, faster CUDA JANGT chunking, `jang validate`/`inspect` v2 bundle checks, output-directory safety checks, calibration pre-flight validation & layer-Hessian MLP-input scoping, plan-checkpoint validation, LICENSE/template copying, single-copy expert stacking, stacked MXFP4-INT8 support, and default `up->down` balancing in `jang_tools.pipeline` CLI.
+- Fixed `convert_model` mixed F32/BF16 `_load_bf16_tensor` `UnboundLocalError`, final on-disk capabilities re-stamping before `verify_directory`, and external-fixture skips in pytest.
+
 ## 2.7.0
 
 - Added `jang_tools.pipeline`: unified multi-family planner, encoder, scale-recovery, INT8-NAX evaluator/auditor, MXFP4/NVFP4-INT8 codec, and 16 KiB-aligned bundle builder across 15 model families with CLI commands `jang families`, `jang plan`, `jang janght`, `jang jangh`, `jang affine`, `jang align`, and `jang audit-int8`.

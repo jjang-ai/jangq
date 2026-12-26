@@ -40,4 +40,5 @@ summary = {"packed": n_linear, "bf16_kept": len(w) - n_linear, "bits": BITS, "gr
            "rel_l2_err_mean": sum(vals) / len(vals), "rel_l2_err_max": vals[-1],
            "per_tensor": report, "source_sha256": hashlib.sha256(open(src / "model.safetensors", "rb").read()).hexdigest()}
 print(json.dumps({k: v for k, v in summary.items() if k != "per_tensor"}, indent=1))
-json.dump(summary, open(sys.argv[3], "w"), indent=1)
+with open(sys.argv[3], "w") as _fh:
+    json.dump(summary, _fh, indent=1)

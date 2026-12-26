@@ -36,7 +36,8 @@ model.model.embed_tokens = model.model.embedding
 
 def load_q8(src_bf16, q8):
     d = D.load_draft(src_bf16)                   # module skeleton + config from the reference loader
-    cfg = json.load(open(f"{q8}/config.json"))["quantization"]
+    with open(f"{q8}/config.json") as _fh:
+    cfg = json.load(_fh)["quantization"]
     w = mx.load(f"{q8}/model.safetensors")
     for name in ("predecessor_codebook", "successor_codebook"):
         w[f"candidate_selector.{name}.weight"] = w.pop(f"candidate_selector.{name}")
@@ -117,4 +118,5 @@ for name in drafters:
     summary[name]["by_source_tpf"] = {s: sum(r[name]["tokens_per_forward"] for r in res if r["source"] == s) /
                                       max(1, sum(1 for r in res if r["source"] == s)) for s in sorted(by)}
 print(json.dumps(summary, indent=1))
-json.dump({"summary": summary, "rows": res}, open(out, "w"), indent=1)
+with open(out, "w") as _fh:
+    json.dump({"summary": summary, "rows": res}, _fh, indent=1)

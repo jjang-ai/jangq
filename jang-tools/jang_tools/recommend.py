@@ -466,8 +466,8 @@ def detect(model_path: Path) -> dict[str, Any]:
         from .pipeline.families import detect_family
 
         pipeline_family = detect_family(model_path).family
-    except Exception:
-        pass
+    except (OSError, ValueError, KeyError, ImportError):
+        pipeline_family = None
 
     return {
         "model_type": model_type,

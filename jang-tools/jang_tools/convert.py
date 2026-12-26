@@ -1450,7 +1450,6 @@ def convert_model(
             #   None (auto)  → the classic try-numpy-then-fallback chain.
             if force_dtype == "fp8":
                 from .fp8 import load_fp8_tensor
-                from .calibrate import _load_bf16_tensor
                 scale_key = f"{tensor_name}_scale_inv"
                 try:
                     scale_inv = f.get_tensor(scale_key)
@@ -1458,7 +1457,6 @@ def convert_model(
                     scale_inv = _load_bf16_from_header(str(sf_path), scale_key)
                 weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
             elif force_dtype == "bf16":
-                from .calibrate import _load_bf16_tensor
                 try:
                     weights = f.get_tensor(tensor_name).astype(np.float32)
                 except (TypeError, AttributeError):
@@ -1469,7 +1467,6 @@ def convert_model(
                     weights = f.get_tensor(tensor_name).astype(np.float32)
                 except (TypeError, AttributeError):
                     from .fp8 import load_fp8_tensor
-                    from .calibrate import _load_bf16_tensor
                     scale_key = f"{tensor_name}_scale_inv"
                     scale_inv = None
                     try:
@@ -2505,8 +2502,24 @@ def convert_model(
     total_weight_bytes = _indexed_shard_file_bytes(output_path)
     _patch_runtime_size_metadata(output_path, total_weight_bytes)
 
+    # Re-stamp capabilities against the final on-disk bundle (including copied
+    # chat_template.jinja, patched eos_token_id, and finalized jang_config.json)
+    # so verify_directory sees exact agreement on think_in_template and metadata.
+    from .capabilities import build_capabilities as _rebuild_caps, verify_directory
+    _jc_path = output_path / "jang_config.json"
+    _cfg_path = output_path / "config.json"
+    if _jc_path.exists() and _cfg_path.exists():
+        _final_jc = json.loads(_jc_path.read_text(encoding="utf-8"))
+        _final_cfg = json.loads(_cfg_path.read_text(encoding="utf-8"))
+        _restamped = _rebuild_caps(_final_jc, _final_cfg, output_path)
+        if _restamped is not None and _final_jc.get("capabilities") != _restamped:
+            _final_jc["capabilities"] = _restamped
+            _jc_path.write_text(json.dumps(_final_jc, indent=2) + "\n", encoding="utf-8")
+            if isinstance(_final_cfg.get("jang_config"), dict):
+                _final_cfg["jang_config"]["capabilities"] = _restamped
+                _cfg_path.write_text(json.dumps(_final_cfg, indent=2) + "\n", encoding="utf-8")
+
     # Validate the final jang_config — catch schema drift / typos / missing keys.
-    from .capabilities import verify_directory
     _ok, _msg = verify_directory(output_path)
     print(f"  verify: {_msg}")
     if not _ok:

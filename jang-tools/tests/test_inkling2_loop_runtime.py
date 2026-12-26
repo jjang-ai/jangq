@@ -19,6 +19,7 @@ Run:  cd jang-tools && .venv/bin/python -m pytest tests/test_inkling2_loop_runti
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import mlx.core as mx
@@ -70,7 +71,10 @@ def cpu_fp32():
 
 @pytest.fixture(scope="module")
 def ref():
-    assert FIXTURE.exists(), "run tests/fixtures/inkling2/make_reference_loop.py"
+    if not FIXTURE.exists():
+        if os.environ.get("JANG_REQUIRE_EXTERNAL_FIXTURES") == "1":
+            raise AssertionError("run tests/fixtures/inkling2/make_reference_loop.py")
+        pytest.skip("reference fixture missing; run tests/fixtures/inkling2/make_reference_loop.py")
     return np.load(FIXTURE)
 
 
@@ -109,6 +113,8 @@ def calls(ref, prefix):
 # ── config / weight bridge ─────────────────────────────────────────────────
 
 def test_real_mini_config():
+    if not (MINI_META / "config.json").exists():
+        pytest.skip(f"External Inkling2-Mini metadata not present: {MINI_META}")
     cfg = json.loads((MINI_META / "config.json").read_text())
     a = ModelArgs.from_dict(cfg)
     assert a.model_type == "inkling2_loop" and a.is_loop
@@ -128,6 +134,8 @@ def test_real_mini_config():
 def test_real_mini_checkpoint_binds():
     """All 1298 real tensors (model + drafter) map onto the module tree with the right shapes
     (lazy arrays: nothing is allocated). NVFP4 layers 0-19, MXFP8 20-23."""
+    if not (MINI_META / "headers.json").exists():
+        pytest.skip(f"External Inkling2-Mini metadata not present: {MINI_META}")
     headers = json.loads((MINI_META / "headers.json").read_text())
     m = Model(ModelArgs.from_dict(json.loads((MINI_META / "config.json").read_text())))
     params = {k: v.shape for k, v in tree_flatten(m.parameters())}

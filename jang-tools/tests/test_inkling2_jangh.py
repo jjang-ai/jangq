@@ -70,6 +70,8 @@ def test_decode_matches_vmlx(bits):
 
 @pytest.fixture(scope="module")
 def ref():
+    if not FIXTURE.exists():
+        pytest.skip("reference_loop.npz fixture missing")
     return np.load(FIXTURE)
 
 

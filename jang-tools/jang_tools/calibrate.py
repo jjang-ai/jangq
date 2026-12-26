@@ -197,8 +197,8 @@ def calibrate_from_weights(
                     scale_inv = None
                     try:
                         scale_inv = f.get_tensor(scale_key)
-                    except Exception:
-                        pass
+                    except (KeyError, RuntimeError, TypeError):
+                        scale_inv = None
                     try:
                         tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
                     except Exception:
@@ -464,8 +464,9 @@ def _calibrate_mlx(
                         else:
                             h_prev["H_mx"] = h_part if h_prev["H_mx"] is None else (h_prev["H_mx"] + h_part)
                             h_prev["count"] += n_tok
-            except Exception:
-                pass
+            except (RuntimeError, ValueError, TypeError) as exc:
+                import sys
+                print(f"  [calibrate] hook warning on {mod_name}: {exc}", file=sys.stderr)
             return orig(x, *args, **kwargs)
 
         mod.__call__ = wrapped

@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jang"
-version = "2.7.0"
+version = "2.7.1"
 description = "JANG — Adaptive Mixed-Precision Affine, Hadamard-Codebook (JANGH), Fractional Trellis (JANGT/JANGHT), and MXFP4-INT8 Quantization for Apple Silicon and NVIDIA CUDA."
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 requires-python = ">=3.11"
 authors = [{name = "Jinho Jang", email = "eric@jangq.ai"}]
 maintainers = [{name = "Jinho Jang", email = "eric@jangq.ai"}]

@@ -1,5 +1,9 @@
 import json
 from pathlib import Path
+import pytest
+
+if not (Path(__file__).resolve().parents[1] / "_internal" / "jang_v3").exists():
+    pytest.skip("_internal/jang_v3 is not present in the public repository", allow_module_level=True)
 
 
 def test_budget_solver_never_upgrades_dsv4_routed_layers_to_affine_8bit():

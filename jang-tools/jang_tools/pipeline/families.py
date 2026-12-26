@@ -803,33 +803,91 @@ def detect_family(
             notes="Short-conv kernels stay high-precision; MoE variants support JANGHT.",
         )
 
-    # 13b. Hy4 / Hy4.1-Flash (NVFP4 + Engram SSD table + DFly2.1)
+    # 13b. Hy4 / Hy4.1-Flash (NVFP4 + Engram SSD table + DFly2.1 + 27-layer ViT)
     if any(k in (top_mt, txt_mt) for k in ("hy_v4_flash", "lyber_hy4", "hy4")) or "hyv4" in archs:
         has_engram_hy = bool(
             _cfg_get(config, "engram_vocab_size", "engram_layer_ids", default=None)
             or (model_dir and (model_dir / "engram").is_dir())
             or (tensor_names and any("engram" in n.lower() for n in tensor_names))
         )
+        has_vis_hy = bool(
+            has_vision
+            or (tensor_names and any(n.startswith("vit.") for n in tensor_names))
+        )
+        has_dfly_hy = bool(
+            has_dfly2
+            or _cfg_get(config, "dfly_config", "dfly_num_hidden_layers", default=None)
+            or (tensor_names and any("dfly_layers" in n for n in tensor_names))
+        )
         return FamilySpec(
             family="hy_v4_flash",
-            display_name="Hy4 / Hy4.1-Flash (MoE + SSD Engram + DFly2.1)",
+            display_name="Hy4 / Hy4.1-Flash (LatentMoE + DSA/MLA + iHC + SSD Engram + DFly2.1 + ViT)",
             model_type=top_mt or txt_mt or "hy_v4_flash",
             is_moe=num_experts > 1,
+            has_mla=True,
+            has_indexer=True,
+            has_mhc=True,
             has_ple_or_engram=has_engram_hy,
-            has_vision=has_vision,
+            has_vision=has_vis_hy,
             has_dflash2=has_dflash2,
-            has_dfly2=has_dfly2 or bool(_cfg_get(config, "dfly_config", default=None)),
+            has_dfly2=has_dfly_hy,
+            swiglu_limit=float(_cfg_get(config, "swiglu_limit", default=10.0) or 10.0),
+            supports_up_down_fold=False,  # Clamped SwiGLU (limit=10.0) forbids rescaling up_proj
             native_fp4_source=native_fp4,
             native_fp8_trunk=native_fp8,
+            ple_quant_bits=16,  # Keep SSD Engram tables lossless BF16 on SSD (0 GiB RAM)
+            ple_isolated_shards=has_engram_hy,
             ple_excluded_from_bpw=has_engram_hy,
+            affine_scale_dtype="bfloat16",
+            force_keep_patterns=(
+                "layernorm",
+                "rmsnorm",
+                ".norm.weight",
+                ".q_norm.weight",
+                ".k_norm.weight",
+                ".hc_norm.weight",
+                "hc_head",
+                "hc_attn_layer",
+                "hc_mlp_layer",
+                "e_score_correction_bias",
+                "learnable_sink_param",
+                "attention_sinks",
+                "attn_sink",
+                "compressed_indexer.key_value_projection",
+                "compressed_indexer.key_gate_projection",
+                "compressed_indexer.key_norm",
+                "compressed_indexer.intra_group_ape",
+                "compressed_indexer.token_key_norm",
+                "engram_layer.lookup_table",
+                "engram_layer.multi_head_embedding.",
+                "engram_layer.lookup_per_head_norms",
+                "engram_layer.norm_key",
+                "engram_layer.norm_query",
+                "engram_layer.unified_per_hc_scales",
+                "engram_layer.unified_pre_gamma",
+                "mlp.gate.weight",
+                "post_fc2_norm",
+                "combine_output_norm",
+                "post_proj_norm",
+                "vit.embeddings.",
+                "vit.perceive.",
+                "dfly_layers.mtp_fusion.",
+                "dfly_layers.confidence_head",
+                "dfly_layers.logit_correction.out_proj",
+                "dfly_layers.logit_correction.slot_scale",
+                "dfly_final_norm",
+            ),
             role_min_bits={
-                "router": 8.0,
-                "lm_head": 6.0,
-                "embed": 6.0,
-                "attn_o": 6.0,
+                "router": 16.0,
+                "lm_head": 8.0,
+                "embed": 8.0,
+                "attn_o": 8.0,
                 "attn_qkv": 6.0,
-                "shared_expert": 6.0,
+                "mla_latent": 6.0,
+                "indexer": 8.0,
+                "shared_expert": 8.0,
                 "vision": 6.0,
+                "drafter": 6.0,
             },
             num_layers=num_layers,
             hidden_size=hidden_size,
@@ -838,7 +896,8 @@ def detect_family(
             num_experts=num_experts,
             num_experts_per_tok=top_k,
             vocab_size=vocab_size,
-            notes="SSD Engram tables stay unmodified on SSD (excluded from whole-model bpw); DFly2.1 drafter preserved.",
+            first_k_dense_replace=first_dense,
+            notes="SSD Engram tables stay unmodified BF16 in isolated shards (0 GiB RAM, excluded from bpw); 3D stacked LatentMoE experts; DFly2.1 & ViT quantized cleanly.",
         )
 
     # 13b2. Hy3 / Hunyuan 3 MoE & Dense
@@ -1134,7 +1193,7 @@ def classify_tensor_role(
     m = _LAYER_IDX_RE.search(nl)
     layer_idx = int(m.group(1)) if m else None
 
-    if nl.startswith("mtp.") or ".mtp." in nl:
+    if nl.startswith("mtp.") or ".mtp." in nl or nl.startswith("model.dfly_layers.") or nl.startswith("dfly_layers.") or ".dfly_layers." in nl:
         return "drafter", layer_idx
     if family.family == "deepseek_v4":
         # DeepSeek-V4.1 native names: the vocab tables are bare `embed.` / `head.`, and `layers.N.engram.wkv`
@@ -1145,8 +1204,16 @@ def classify_tensor_role(
             return "lm_head", None
         if re.search(r"^layers\.\d+\.engram\.(wkv|q_weight|k_weight)", nl):
             return "mla_latent", layer_idx
+    if "engram_layer." in nl:
+        if "multi_head_embedding" in nl or nl.endswith(".lookup_table"):
+            return "ple_table", layer_idx
+        return "mla_latent", layer_idx
     if ".ngram_embedding." in nl or ".ple_embedding." in nl or "engram." in nl:
         return "ple_table", layer_idx
+    if nl.startswith("vit.perceive.") or ".vit.perceive." in nl:
+        return "vision_aligner", layer_idx
+    if nl.startswith("vit.") or ".vit." in nl:
+        return "vision", layer_idx
     if any(p in nl for p in ("aligner.", "vision_aligner", "vision_projection", "multi_modal_projector", "mm_projector", "visual.merger", ".merger.")):
         return "vision_aligner", layer_idx
     if nl.startswith("vision.") or any(p in nl for p in (".vision.", "visual.", "vision_tower.", "vision_model.", "audio_tower.", "sound_encoder.")):
@@ -1161,7 +1228,7 @@ def classify_tensor_role(
         return "indexer", layer_idx
     if any(p in nl for p in ("kv_a_proj", "kv_b_proj", "q_a_proj", "q_b_proj", "latent_proj", ".attn.wkv", ".attn.wq_a", ".attn.wq_b", ".attn.wo_a")):
         return "mla_latent", layer_idx
-    if "shared_expert" in nl:
+    if "shared_expert" in nl or "routed_expert_down_proj" in nl or "routed_expert_up_proj" in nl:
         return "shared_expert", layer_idx
 
     # Router (must distinguish from gate_proj / gate_up_proj / self_attn.gate_proj)
@@ -1177,7 +1244,7 @@ def classify_tensor_role(
     # Attention output / QKV / attention gate
     if any(p in nl for p in ("self_attn.o_proj", "self_attn.out_proj", ".attn.o_proj", ".attn.wo_b", ".attn.wo.", "mixer.o_proj")):
         return "attn_o", layer_idx
-    if any(p in nl for p in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.gate_proj", "self_attn.g_proj", ".attn.q_proj", ".attn.k_proj", ".attn.v_proj", "mixer.q_proj", "mixer.k_proj", "mixer.v_proj")):
+    if any(p in nl for p in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.gate_proj", "self_attn.g_proj", "self_attn.linear_gate", ".attn.q_proj", ".attn.k_proj", ".attn.v_proj", "mixer.q_proj", "mixer.k_proj", "mixer.v_proj")):
         return "attn_qkv", layer_idx
 
     # SSM / Linear Attention / GDN / KDA
