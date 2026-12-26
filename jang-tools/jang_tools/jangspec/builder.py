@@ -273,12 +273,16 @@ class JangSpecBuilder:
             arrays: Dict[str, Dict[str, np.ndarray]] = {}
             for kind in ("gate_proj", "up_proj", "down_proj"):
                 name = base[kind]
-                with self._open_shard(shard_of(name)) as f:
-                    arrays[kind] = {
-                        "qweight": f.get_tensor(name + ".weight"),
-                        "scales": f.get_tensor(name + ".scales"),
-                        "biases": f.get_tensor(name + ".biases"),
-                    }
+                # The index can put each member of the triple in a different shard.
+                by_shard: Dict[str, List[str]] = {}
+                for suffix in ("weight", "scales", "biases"):
+                    by_shard.setdefault(self.shard_map[f"{name}.{suffix}"], []).append(suffix)
+                arrays[kind] = {}
+                for shard, suffixes in by_shard.items():
+                    with self._open_shard(shard) as f:
+                        for suffix in suffixes:
+                            key = "qweight" if suffix == "weight" else suffix
+                            arrays[kind][key] = f.get_tensor(f"{name}.{suffix}")
 
             bits = _infer_bits(arrays["gate_proj"]["qweight"], arrays["gate_proj"]["scales"], self._group_size(base["gate_proj"]))
 
