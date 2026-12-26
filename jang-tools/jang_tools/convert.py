@@ -1678,8 +1678,6 @@ def convert_model(
 
         # --- Quantize via mx.quantize() or GPTQ → MLX-native uint32 output ---
         try:
-            import mlx.core as mx
-
             # Per-tensor group_size: router/gate gets gs=64, experts get model default
             tensor_gs = _get_tensor_group_size(tensor_name, block_size, num_experts)
             compatible_gs = _get_mlx_compatible_group_size(
@@ -1698,6 +1696,9 @@ def convert_model(
                     f"{tensor_gs}\u2192{compatible_gs}"
                 )
                 tensor_gs = compatible_gs
+
+            # After the group size: the fallback below needs it when MLX is missing.
+            import mlx.core as mx
 
             if is_3d:
                 weights = weights.reshape(-1, weights.shape[-1])
@@ -1809,10 +1810,12 @@ def convert_model(
         except (ImportError, ValueError) as _exc:
             # Fallback: RTN quantization → convert to uint32 shaped
             if isinstance(_exc, ImportError):
+                if hadamard:
+                    raise ImportError("Hadamard rotation needs MLX: pip install 'jang[mlx]'") from _exc
                 print(f"  WARNING: mlx not available for {tensor_name}, using RTN fallback (lower quality)")
                 print(f"           Install mlx for best results: pip install 'jang[mlx]'")
             from .quantize import quantize_tensor
-            _fallback_alloc = np.full(n_blocks, bits, dtype=np.uint8)
+            _fallback_alloc = np.full(weights.size // tensor_gs, bits, dtype=np.uint8)
             qt = quantize_tensor(weights.reshape(-1, weights.shape[-1]) if is_3d else weights,
                                  _fallback_alloc, tensor_gs, method="rtn")
             out_dim = weights.reshape(-1, weights.shape[-1]).shape[0] if is_3d else weights.shape[0]

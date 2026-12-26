@@ -50,11 +50,11 @@ def quantize_block_rtn(
     validate_bit_width(bits)
     n_levels = (1 << bits) - 1  # 2^bits - 1
 
-    w_min = float(weights.min())
-    w_max = float(weights.max())
+    w_min = min(float(weights.min()), 0.0)
+    w_max = max(float(weights.max()), 0.0)
 
     if w_max == w_min:
-        # Constant block — all same value
+        # All-zero block
         return np.zeros(len(weights), dtype=np.uint8), 1.0, 0.0
 
     # Compute scale and zero point
@@ -91,8 +91,8 @@ def quantize_block_mse(
     validate_bit_width(bits)
     n_levels = (1 << bits) - 1
 
-    w_min = float(weights.min())
-    w_max = float(weights.max())
+    w_min = min(float(weights.min()), 0.0)
+    w_max = max(float(weights.max()), 0.0)
 
     if w_max == w_min:
         return np.zeros(len(weights), dtype=np.uint8), 1.0, 0.0
@@ -143,9 +143,9 @@ def _quantize_blocks_vectorized(
     n_blocks, block_size = blocks.shape
     n_levels = (1 << bits) - 1
 
-    # Per-block min/max
-    w_min = blocks.min(axis=1)  # (n_blocks,)
-    w_max = blocks.max(axis=1)  # (n_blocks,)
+    # The zero point is clipped to the code range, so include zero in the bounds.
+    w_min = np.minimum(blocks.min(axis=1), 0.0)  # (n_blocks,)
+    w_max = np.maximum(blocks.max(axis=1), 0.0)  # (n_blocks,)
 
     # Handle constant blocks
     const_mask = (w_max == w_min)
