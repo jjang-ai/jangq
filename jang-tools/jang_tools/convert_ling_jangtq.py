@@ -47,6 +47,7 @@ progress = ProgressEmitter(
 
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
+from jang_tools.shard_resume import resumable_shards
 
 
 # === CLI ===
@@ -210,7 +211,7 @@ try:
 
     # === Resume support ===
     done_keys = set()
-    existing_shards = sorted(OUT.glob("model-*-of-XXXXX.safetensors"))
+    existing_shards = resumable_shards(OUT)
     if existing_shards:
         print(f"\n  Resume: found {len(existing_shards)} existing shards", flush=True)
         for sf in existing_shards:
