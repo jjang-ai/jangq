@@ -23,10 +23,12 @@ Or standalone:
 import json
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 from safetensors.numpy import save_file, load_file
+
+from .module_hooks import watch_module_calls
 
 # Defaults
 DEFAULT_N_SAMPLES = 256
@@ -102,7 +104,7 @@ def collect_routing_profile(
     print(f"  Loaded in {time.perf_counter() - t0:.1f}s")
 
     # Find MoE layers and patch their gates
-    moe_info = _find_and_patch_moe_layers(model, n_layers)
+    moe_info, remove_hooks = _find_and_patch_moe_layers(model, top_k)
     n_moe_layers = len(moe_info)
     print(f"  Found {n_moe_layers} MoE layers (indices: {moe_info[0]['layer_idx']}-{moe_info[-1]['layer_idx']})")
 
@@ -113,7 +115,10 @@ def collect_routing_profile(
 
     # Run calibration forward passes and collect routing indices
     print(f"\n  Running calibration ({len(calibration_data)} samples)...")
-    all_routing = _run_calibration(model, tokenizer, calibration_data, seq_len, moe_info)
+    try:
+        all_routing = _run_calibration(model, tokenizer, calibration_data, seq_len, moe_info)
+    finally:
+        remove_hooks()
 
     total_tokens = sum(len(r) for r in all_routing)
     print(f"  Collected routing for {total_tokens:,} tokens across {n_moe_layers} MoE layers")
@@ -170,7 +175,7 @@ def collect_routing_profile(
     }
 
 
-def _find_and_patch_moe_layers(model, n_layers: int) -> list[dict]:
+def _find_and_patch_moe_layers(model, top_k: int) -> tuple[list[dict], Callable[[], None]]:
     """
     Find MoE layers in the model and patch their gate calls to capture routing indices.
 
@@ -179,7 +184,7 @@ def _find_and_patch_moe_layers(model, n_layers: int) -> list[dict]:
     - Mixtral/Qwen3.5: layer.mlp.gate or layer.block_sparse_moe.gate
     - Any model with a .gate attribute that returns (indices, scores)
 
-    Returns list of dicts with layer_idx and captured_indices list.
+    Returns the list of dicts with layer_idx and captured_indices list, and a function that removes the hooks.
     """
     import mlx.core as mx
 
@@ -203,30 +208,27 @@ def _find_and_patch_moe_layers(model, n_layers: int) -> list[dict]:
         if moe is None:
             continue
 
-        # Create capture list and patch the MoE's __call__
+        # Create the capture list the hook on this MoE fills
         captured = []
         info = {"layer_idx": idx, "moe": moe, "captured": captured}
 
-        original_call = moe.__call__
-
-        def make_patched(orig, cap, moe_ref):
-            def patched_call(x):
-                # Call gate to get routing indices
-                inds, scores = moe_ref.gate(x)
-                # Materialize and capture indices (forces GPU sync — OK for calibration)
-                mx.synchronize()
-                cap.append(np.array(inds))  # [batch, seq_len, top_k]
-                # Continue with original forward
-                return orig(x)
-            return patched_call
-
-        moe.__call__ = make_patched(original_call, captured, moe)
         moe_info.append(info)
 
     if not moe_info:
         raise RuntimeError("No MoE layers found in model. Is this a MoE model?")
 
-    return moe_info
+    def capture_routing(moe_ref, cap):
+        def capture(x, *args, **kwargs):
+            # Call gate to get routing indices. Some gates pick the experts, others return one logit per expert.
+            out = moe_ref.gate(x)
+            inds = out[0] if isinstance(out, tuple) else mx.argpartition(-out, kth=top_k - 1, axis=-1)[..., :top_k]
+            # Materialize and capture indices (forces GPU sync — OK for calibration)
+            cap.append(np.array(inds))  # [batch, seq_len, top_k]
+
+        return capture
+
+    remove_hooks = watch_module_calls((m["moe"], capture_routing(m["moe"], m["captured"])) for m in moe_info)
+    return moe_info, remove_hooks
 
 
 def _run_calibration(model, tokenizer, texts, seq_len, moe_info):
@@ -343,7 +345,7 @@ def _compute_profile(
             k = min(top_k_coact, int(np.sum(row > 0)))
             if k == 0:
                 continue
-            top_idx = np.argpartition(-row, k)[:k]
+            top_idx = np.argpartition(-row, k - 1)[:k]
             top_idx = top_idx[np.argsort(-row[top_idx])]
 
             actual_k = min(len(top_idx), top_k_coact)
@@ -390,7 +392,7 @@ def _compute_profile(
             k = min(top_k_trans, int(np.sum(row > 0)))
             if k == 0:
                 continue
-            top_idx = np.argpartition(-row, k)[:k]
+            top_idx = np.argpartition(-row, k - 1)[:k]
             top_idx = top_idx[np.argsort(-row[top_idx])]
 
             actual_k = min(len(top_idx), top_k_trans)
