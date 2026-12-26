@@ -281,6 +281,13 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
         )
     )
 
+    if plan.get("clamped_to_min_feasible"):
+        print(
+            f"  WARNING: the requested size is below the smallest allowed mix; building {plan['whole_model_bpw']:.2f} bpw "
+            f"({plan['resident_gib']:.2f} GiB) instead",
+            file=sys.stderr,
+        )
+
     # Optional explicit --bits override for `jang jangh` (forces all MLP/expert units to jh{bits})
     force_jh_bits = getattr(args, "bits", None)
     if mode == "jangh" and force_jh_bits is not None:
