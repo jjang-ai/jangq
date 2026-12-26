@@ -104,7 +104,10 @@ class BundleWriter:
         fname = f"part-{key}.safetensors"
         tmp = self.dst / (fname + ".tmp.safetensors")
         mx.save_safetensors(str(tmp), tensors, metadata={"format": "mlx"})
-        tmp.rename(self.dst / fname)
+        # Forget the old record first: killed between the two, its bits would describe the new weights.
+        if self.progress["shards"].pop(key, None) is not None:
+            self.progress_path.write_text(json.dumps(self.progress, indent=1))
+        tmp.replace(self.dst / fname)
         self.progress["shards"][key] = {
             "file": fname,
             "tensors": sorted(tensors),
@@ -122,7 +125,7 @@ class BundleWriter:
             final = f"model-{i:05d}-of-{n:05d}.safetensors"
             src = self.dst / info["file"]
             if src.exists() and info["file"] != final:
-                src.rename(self.dst / final)
+                src.replace(self.dst / final)
             info["file"] = final
             total += info["bytes"]
             for t in info["tensors"]:
@@ -263,6 +266,11 @@ def write_metadata(src: Path, dst: Path, plan, n_layers: int, stats: dict, exclu
         )
 
 
+def _built_with_plan(stats: dict, layer: int, plan) -> bool:
+    built = stats.get(str(layer), {})
+    return all(built.get(proj, {}).get("bits") == plan[proj][layer] for proj in PROJ.values())
+
+
 def convert(src: Path, dst: Path, plan_path: str | None, only_layers: list[int] | None = None):
     dst.mkdir(parents=True, exist_ok=True)
     shards = Shards(src, allow_missing=True)
@@ -279,9 +287,11 @@ def convert(src: Path, dst: Path, plan_path: str | None, only_layers: list[int] 
         for layer in only_layers if only_layers is not None else range(n_layers):
             key = f"routed-{layer}"
             if writer.done(key):
-                continue
+                if _built_with_plan(stats, layer, plan):
+                    continue
+                print(f"[convert] layer {layer}: written with another bit plan, converting it again")
             out, st = convert_routed_layer(shards, layer, plan, pool, n_experts)
-            writer.progress.setdefault("stats", {})[str(layer)] = st
+            stats[str(layer)] = st
             writer.write(key, out)
             gb = writer.progress["shards"][key]["bytes"] / 1e9
             print(f"[{time.time() - t0:7.0f}s] layer {layer:2d}: {gb:.2f} GB {st}", flush=True)
