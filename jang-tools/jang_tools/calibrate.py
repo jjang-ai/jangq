@@ -159,6 +159,7 @@ def calibrate_from_weights(
 
     for sf_path in tqdm(weight_files, desc="  Loading weights"):
         with safe_open(str(sf_path), framework="numpy") as f:
+            tensor_names = set(f.keys())
             for tensor_name in f.keys():
                 # Skip non-weight tensors
                 if any(skip in tensor_name for skip in skip_patterns):
@@ -194,11 +195,13 @@ def calibrate_from_weights(
                     # Check if FP8 (float8_e4m3fn not supported by numpy)
                     from .fp8 import load_fp8_tensor
                     scale_key = f"{tensor_name}_scale_inv"
+                    # safetensors reports a missing tensor with its own SafetensorError; ask for the name instead.
                     scale_inv = None
-                    try:
-                        scale_inv = f.get_tensor(scale_key)
-                    except (KeyError, RuntimeError, TypeError):
-                        scale_inv = None
+                    if scale_key in tensor_names:
+                        try:
+                            scale_inv = f.get_tensor(scale_key)
+                        except TypeError:  # dtype numpy doesn't have
+                            scale_inv = None
                     try:
                         tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
                     except Exception:
