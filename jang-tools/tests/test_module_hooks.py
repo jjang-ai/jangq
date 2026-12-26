@@ -140,12 +140,47 @@ def test_awq_capture_records_its_modules(tmp_path, monkeypatch):
     np.testing.assert_allclose(np.array(stats["layers.0.up_proj"]), np.abs(np.array(x)).max(0), rtol=1e-6)
 
 
-@pytest.mark.parametrize("gate", [PickingGate, lambda: nn.Linear(HIDDEN, EXPERTS, bias=False)], ids=["experts", "logits"])
-def test_routing_profile_counts_every_token(tmp_path, monkeypatch, gate):
-    _fake_mlx_lm(monkeypatch, Model(gate))
+def test_routing_profile_counts_every_token(tmp_path, monkeypatch):
+    _fake_mlx_lm(monkeypatch, Model())
     src = _model_dir(tmp_path / "src")
     texts = ["hello world", "abc"]
     result = routing_profile.collect_routing_profile(src, calibration_data=texts)
     assert result["n_calibration_tokens"] == 2 * sum(map(len, texts))  # two MoE layers
     frequency = load_file(result["file"])["routing.frequency"]
     np.testing.assert_allclose(frequency.sum(1), 1.0, rtol=1e-5)
+
+
+def _record_routing(moe, *args, **kwargs):
+    model = types.SimpleNamespace(layers=[types.SimpleNamespace(mlp=moe)])
+    info, remove = routing_profile._find_and_patch_moe_layers(model)
+    try:
+        moe(*args, **kwargs)
+    finally:
+        remove()
+    (captured,) = info[0]["captured"]
+    return captured
+
+
+def test_routing_follows_the_selection_bias():
+    pytest.importorskip("mlx_lm")
+    from jang_tools.glm5_next.modeling import Glm5Args, MoEBlock
+
+    moe = MoEBlock(Glm5Args(hidden_size=HIDDEN, moe_intermediate_size=HIDDEN, n_routed_experts=EXPERTS,
+                            num_experts_per_tok=TOP_K, n_shared_experts=1))
+    moe.e_score_correction_bias = mx.array([0.0, 9.0, 0.0, 9.0])
+    x = mx.random.normal((1, 5, HIDDEN))
+    np.testing.assert_array_equal(np.sort(_record_routing(moe, x), -1), np.tile([1, 3], (1, 5, 1)))
+
+
+def test_routing_of_a_hash_routed_layer():
+    pytest.importorskip("mlx_lm")
+    from jang_tools.dsv4.mlx_model import ModelArgs, MoE as DeepseekMoE
+
+    args = ModelArgs(vocab_size=VOCAB, hidden_size=HIDDEN, moe_intermediate_size=HIDDEN, n_routed_experts=EXPERTS,
+                     n_shared_experts=1, num_experts_per_tok=TOP_K, num_hash_layers=1)
+    moe = DeepseekMoE(args, 0)
+    table = np.random.default_rng(0).integers(0, EXPERTS, (VOCAB, TOP_K)).astype(np.int32)
+    moe.gate.tid2eid = mx.array(table)
+    ids = mx.array([[3, 1, 4, 1, 5]])
+    got = _record_routing(moe, mx.random.normal((1, 5, HIDDEN)), input_ids=ids)
+    np.testing.assert_array_equal(got, table[np.array(ids)])

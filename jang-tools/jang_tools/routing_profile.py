@@ -104,7 +104,7 @@ def collect_routing_profile(
     print(f"  Loaded in {time.perf_counter() - t0:.1f}s")
 
     # Find MoE layers and patch their gates
-    moe_info, remove_hooks = _find_and_patch_moe_layers(model, top_k)
+    moe_info, remove_hooks = _find_and_patch_moe_layers(model)
     n_moe_layers = len(moe_info)
     print(f"  Found {n_moe_layers} MoE layers (indices: {moe_info[0]['layer_idx']}-{moe_info[-1]['layer_idx']})")
 
@@ -175,7 +175,7 @@ def collect_routing_profile(
     }
 
 
-def _find_and_patch_moe_layers(model, top_k: int) -> tuple[list[dict], Callable[[], None]]:
+def _find_and_patch_moe_layers(model) -> tuple[list[dict], Callable[[], None]]:
     """
     Find MoE layers in the model and patch their gate calls to capture routing indices.
 
@@ -217,17 +217,26 @@ def _find_and_patch_moe_layers(model, top_k: int) -> tuple[list[dict], Callable[
     if not moe_info:
         raise RuntimeError("No MoE layers found in model. Is this a MoE model?")
 
-    def capture_routing(moe_ref, cap):
-        def capture(x, *args, **kwargs):
-            # Call gate to get routing indices. Some gates pick the experts, others return one logit per expert.
-            out = moe_ref.gate(x)
-            inds = out[0] if isinstance(out, tuple) else mx.argpartition(-out, kth=top_k - 1, axis=-1)[..., :top_k]
-            # Materialize and capture indices (forces GPU sync — OK for calibration)
-            cap.append(np.array(inds))  # [batch, seq_len, top_k]
+    def routing_hook(info):
+        moe_ref, cap = info["moe"], info["captured"]
 
-        return capture
+        # Capturing the indices materializes them (forces GPU sync — OK for calibration): [batch, seq_len, top_k]
+        def from_dispatch(x, indices, *args, **kwargs):
+            cap.append(np.array(indices))
 
-    remove_hooks = watch_module_calls((m["moe"], capture_routing(m["moe"], m["captured"])) for m in moe_info)
+        def from_gate(x, *args, **kwargs):
+            out = moe_ref.gate(x, *args, **kwargs)  # hash-routed gates also need the input_ids
+            if not isinstance(out, tuple):
+                raise RuntimeError(f"Cannot record the routing of layer {info['layer_idx']}: its gate picks no experts")
+            cap.append(np.array(out[0]))
+
+        # Many gates return logits only and the MoE picks the experts, often with a bias, so record what it dispatches.
+        # DeepSeek-V4 runs the switch projections itself; its gate returns (indices, scores).
+        if hasattr(moe_ref, "switch_mlp") and not hasattr(moe_ref, "_weighted_routed_experts"):
+            return moe_ref.switch_mlp, from_dispatch
+        return moe_ref, from_gate
+
+    remove_hooks = watch_module_calls([routing_hook(m) for m in moe_info])
     return moe_info, remove_hooks
 
 
