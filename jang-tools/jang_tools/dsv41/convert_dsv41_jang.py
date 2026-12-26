@@ -104,6 +104,9 @@ class BundleWriter:
         fname = f"part-{key}.safetensors"
         tmp = self.dst / (fname + ".tmp.safetensors")
         mx.save_safetensors(str(tmp), tensors, metadata={"format": "mlx"})
+        # Forget the old record first: killed between the two, its bits would describe the new weights.
+        if self.progress["shards"].pop(key, None) is not None:
+            self.progress_path.write_text(json.dumps(self.progress, indent=1))
         tmp.rename(self.dst / fname)
         self.progress["shards"][key] = {
             "file": fname,

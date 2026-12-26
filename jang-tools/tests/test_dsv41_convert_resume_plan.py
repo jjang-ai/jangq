@@ -81,3 +81,20 @@ def test_other_plan_on_a_finished_bundle(run):
     run()
     assert run({"gate_proj": {"2": 4}}) == [2]
     _check_bundle(run.dst)
+
+
+def test_kill_right_after_replacing_a_shard(run, monkeypatch):
+    """The new shard is in place but the progress file was not saved: the layer must not pass for the old plan."""
+    run(only_layers=[0, 1])
+    path_rename = conv.Path.rename
+
+    def rename_then_die(self, target):
+        path_rename(self, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(conv.Path, "rename", rename_then_die)
+        with pytest.raises(KeyboardInterrupt):
+            run({"down_proj": {"1": 4}}, only_layers=[1])
+    assert run() == [1, 2]
+    _check_bundle(run.dst)
