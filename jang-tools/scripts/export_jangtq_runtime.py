@@ -31,6 +31,7 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from jang_tools.source_shards import source_shards
 from jang_tools.turboquant.codebook import compute_codebook
 from jang_tools.turboquant.rotation import generate_random_signs
 
@@ -41,7 +42,7 @@ def _walk_for_in_features(model_dir: Path) -> set[int]:
     Per-expert packed shape is (out_features, in_features / 16) for 2-bit.
     """
     in_features_set: set[int] = set()
-    for shard in sorted(model_dir.glob("model-*.safetensors")):
+    for shard in source_shards(model_dir):
         weights = mx.load(str(shard))
         for k, v in weights.items():
             if not k.endswith(".tq_packed"):

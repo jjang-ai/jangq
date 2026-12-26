@@ -19,6 +19,8 @@ Usage:
 import sys, json, gc, time, shutil, re
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 import mlx.core as mx
 from tqdm import tqdm
@@ -137,7 +139,7 @@ def main(src=None, out=None, awq_scales_file=None):
     # Scan source tensors
     print("\n  Scanning source...", flush=True)
     all_tensors = []
-    for sf in sorted(SRC.glob("model-*.safetensors")):
+    for sf in source_shards(SRC):
         with safe_open(str(sf), framework="numpy") as f:
             for k in f.keys():
                 if k.endswith("_scale_inv"):

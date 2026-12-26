@@ -19,6 +19,8 @@ from safetensors import safe_open
 from safetensors.numpy import save_file
 from tqdm import tqdm
 
+from jang_tools.source_shards import source_shards
+
 
 if len(sys.argv) < 3:
     print(
@@ -48,7 +50,7 @@ with open(SRC / "config.json") as f:
 # Scan source
 print("\n  Scanning source...")
 mm_tensors = []  # (key, shape, sf)
-for sf in sorted(SRC.glob("model-*.safetensors")):
+for sf in source_shards(SRC):
     with safe_open(str(sf), framework="numpy") as f:
         for k in f.keys():
             if any(k.startswith(p) for p in MM_PREFIXES):

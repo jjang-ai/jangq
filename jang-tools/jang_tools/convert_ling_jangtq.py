@@ -27,6 +27,8 @@ from tqdm import tqdm
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
+from jang_tools.source_shards import source_shards
+
 
 _ap = argparse.ArgumentParser(add_help=False)
 _ap.add_argument("--progress", choices=["json", "off"], default="off")
@@ -170,7 +172,7 @@ try:
     progress.phase(1, 3, "scan")
     print("\n  Scanning source...", flush=True)
     all_tensors = []
-    for sf in sorted(SRC.glob("model-*.safetensors")):
+    for sf in source_shards(SRC):
         with safe_open(str(sf), framework="numpy") as f:
             for k in f.keys():
                 shape = list(f.get_slice(k).get_shape())

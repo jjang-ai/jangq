@@ -37,6 +37,8 @@ from tqdm import tqdm
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
+from jang_tools.source_shards import source_shards
+
 
 _ap = argparse.ArgumentParser(add_help=False)
 _ap.add_argument("--progress", choices=["json", "off"], default="off")
@@ -119,7 +121,7 @@ try:
     regular_keys = []         # (key, shape, src_path)
     expert_groups: dict[tuple[int, str], list[tuple[int, Path]]] = {}
     # expert_groups[(layer_idx, proj_name)] = [(expert_idx, src_path), ...]
-    for sf in sorted(SRC.glob("model-*.safetensors")):
+    for sf in source_shards(SRC):
         with safe_open(str(sf), framework="numpy") as f:
             for k in f.keys():
                 m = EXPERT_KEY_RE.match(k)

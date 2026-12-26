@@ -121,3 +121,34 @@ def test_converter_repairs_a_cut_off_shard(tmp_path, converter):
     assert got.keys() == want.keys()
     for name, value in want.items():
         assert np.array_equal(got[name], value), name
+
+
+@pytest.mark.parametrize("converter", [
+    "convert_ling_jangtq", "convert_nemotron_jangtq", "convert_minimax_jangtq", "convert_qwen35_jangtq",
+])
+def test_single_file_matches_numbered_jangtq(tmp_path, converter):
+    pytest.importorskip("mlx.core")
+    config, names = SOURCES[converter]
+    rng = np.random.default_rng(7)
+    weights = {k: rng.standard_normal((HIDDEN, HIDDEN), dtype=np.float32) for k in names}
+    if converter == "convert_qwen35_jangtq":
+        weights = {k: weights[k] for k in ["lm_head.weight", *ATTENTION]}
+        for proj, size in [("gate_up_proj", 2 * HIDDEN), ("down_proj", HIDDEN)]:
+            key = f"model.language_model.layers.0.mlp.experts.{proj}"
+            weights[key] = rng.standard_normal((EXPERTS, size, HIDDEN), dtype=np.float32)
+
+    def convert(filename):
+        src = tmp_path / filename
+        src.mkdir()
+        (src / "config.json").write_text(json.dumps({**COMMON, **config}))
+        save_file(weights, str(src / filename))
+        out = src / "out"
+        subprocess.run([sys.executable, "-m", f"jang_tools.{converter}", str(src), str(out)], check=True)
+        return _tensors(out)
+
+    expected = convert("model-00001-of-00001.safetensors")
+    assert any(k.endswith(".tq_packed") for k in expected)
+    actual = convert("model.safetensors")
+    assert actual.keys() == expected.keys()
+    for k, tensor in expected.items():
+        np.testing.assert_array_equal(actual[k], tensor)

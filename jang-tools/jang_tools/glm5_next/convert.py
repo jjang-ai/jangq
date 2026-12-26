@@ -20,7 +20,6 @@ o_norm + all norms, hc_* (mHC), router gate + e_score bias (fp32), kpool ape.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import re
 import shutil
@@ -30,6 +29,7 @@ from pathlib import Path
 import mlx.core as mx
 
 from jang_tools.output_dir import refuse_old_shards
+from jang_tools.source_shards import source_shards
 
 SHARD_BYTES = 5 * 2**30
 
@@ -221,8 +221,8 @@ def main():
     bit_map = json.loads(Path(args.bit_map).read_text())
 
     weights = {}
-    for f in sorted(glob.glob(str(model_dir / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in source_shards(model_dir):
+        weights.update(mx.load(str(f)))
     weights = sanitize_bundle(weights, no_mtp=args.no_mtp)
 
     awq_applied = False

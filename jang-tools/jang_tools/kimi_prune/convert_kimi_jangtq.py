@@ -48,6 +48,8 @@ import sys
 import time
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import save_file
@@ -254,7 +256,7 @@ def list_source_weight_keys(src: Path) -> list[tuple[str, Path]]:
     """
     keys: list[tuple[str, Path]] = []
     seen_bases: set[str] = set()
-    for sf in sorted(src.glob("model-*.safetensors")):
+    for sf in source_shards(src):
         with safe_open(str(sf), framework="pt") as f:
             all_keys = list(f.keys())
             shard_key_set = set(all_keys)
