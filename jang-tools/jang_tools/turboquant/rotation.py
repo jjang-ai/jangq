@@ -115,6 +115,13 @@ def hadamard_rotate(x: mx.array, signs: mx.array) -> mx.array:
     return mx.concatenate(parts, axis=-1)
 
 
+def rotate_hessian(hessian: np.ndarray, signs: mx.array) -> np.ndarray:
+    """Hessian of the rotated inputs, given the one of the original inputs: R^T @ H @ R."""
+    h = mx.array(hessian.astype(np.float32))
+    h = hadamard_rotate(hadamard_rotate(h, signs).T, signs)
+    return np.array(h, dtype=np.float64)
+
+
 def hadamard_inverse(y: mx.array, signs: mx.array) -> mx.array:
     """Inverse Randomized Hadamard Transform: diag(signs) * H^T * y.
 

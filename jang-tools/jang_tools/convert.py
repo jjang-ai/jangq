@@ -1709,7 +1709,7 @@ def convert_model(
             # Math: y = hadamard_rotate(x, signs) @ W_rot^T = x @ W^T (exact)
             # Skip: MoE gates (float16 passthrough), norms, embeddings, lm_head
             if hadamard and bits >= 3:
-                from .turboquant.rotation import generate_random_signs, hadamard_rotate
+                from .turboquant.rotation import generate_random_signs, hadamard_rotate, rotate_hessian
                 in_dim = weights.shape[-1]
                 _tn_lower_h = tensor_name.lower()
                 _skip_rotation = (
@@ -1723,6 +1723,9 @@ def convert_model(
                     w_mx_pre = mx.array(weights.astype(np.float32))
                     w_rotated = hadamard_rotate(w_mx_pre, signs)
                     weights = np.array(w_rotated, dtype=np.float32)
+                    # GPTQ below must see the same basis as the weights it quantizes.
+                    if _gptq_hessian is not None and _gptq_hessian.shape[0] == in_dim:
+                        _gptq_hessian = rotate_hessian(_gptq_hessian, signs)
                     del w_mx_pre, w_rotated
                     mx.clear_cache()
 
