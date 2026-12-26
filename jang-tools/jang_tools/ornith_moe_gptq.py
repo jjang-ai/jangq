@@ -169,11 +169,9 @@ def main() -> int:
                                      mode="affine")
             mx.eval(rq, rs, rb)
 
-            # 🚨 PACK SELF-TEST. gptq_mlx's _pack_uint32 only produces MLX's
-            # layout for bit widths that divide 32 evenly: verified 2/4/8 OK,
-            # 3/5/6 MISMATCH (e.g. 5-bit gives 342 words where MLX wants 320).
-            # Writing those would corrupt the bundle, so GPTQ is skipped and
-            # RTN kept — never a silent mismatched layout.
+            # 🚨 PACK SELF-TEST. If the packed shape ever differs from MLX's own,
+            # writing it would corrupt the bundle, so GPTQ is skipped and RTN
+            # kept — never a silent mismatched layout.
             packed, scales, biases = gptq_quantize_mlx_fast(
                 W2, H, bits=bits, group_size=gs)
             if tuple(packed.shape) != tuple(rq.shape):
@@ -219,8 +217,7 @@ def main() -> int:
     print(f"  kept RTN (GPTQ not better, or unpackable): {kept_rtn}")
     if unpackable:
         print(f"  !! bit widths GPTQ could not pack MLX-compatibly, RTN kept: "
-              f"{sorted(unpackable)} — gptq_mlx._pack_uint32 only matches MLX "
-              f"for widths dividing 32 (2/4/8).")
+              f"{sorted(unpackable)}")
     if errs:
         print(f"  mean Hessian-weighted error reduction vs RTN: "
               f"{100*float(np.mean(errs)):.1f}%")

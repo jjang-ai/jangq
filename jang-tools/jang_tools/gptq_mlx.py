@@ -163,20 +163,18 @@ def gptq_quantize_fast_with_hinv(
 
 
 def _pack_uint32(Q: np.ndarray, bits: int, in_feat: int) -> np.ndarray:
-    """Pack quantized integers into MLX uint32 format."""
-    out_feat = Q.shape[0]
-    vals_per_u32 = 32 // bits
-    packed_cols = (in_feat + vals_per_u32 - 1) // vals_per_u32
-    packed = np.zeros((out_feat, packed_cols), dtype=np.uint32)
+    """Pack quantized integers into MLX uint32 format.
 
-    for i in range(vals_per_u32):
-        cols = np.arange(i, in_feat, vals_per_u32)
-        if len(cols) == 0:
-            break
-        pack_idx = cols // vals_per_u32
-        bit_offset = (cols * bits) % 32
-        vals = Q[:, cols].astype(np.uint32)
-        for j, (pi, bo) in enumerate(zip(pack_idx, bit_offset)):
-            packed[:, pi] |= (vals[:, j] << np.uint32(bo)).astype(np.uint32)
+    MLX stores each row as one contiguous little-endian bit stream, so at 3, 5
+    and 6 bits a value can straddle two words.
+    """
+    packed = np.zeros((Q.shape[0], (in_feat * bits + 31) // 32), dtype=np.uint32)
+    vals = Q.astype(np.uint32)
+
+    for col in range(in_feat):
+        word, offset = divmod(col * bits, 32)
+        packed[:, word] |= vals[:, col] << np.uint32(offset)
+        if offset + bits > 32:
+            packed[:, word + 1] |= vals[:, col] >> np.uint32(32 - offset)
 
     return packed
