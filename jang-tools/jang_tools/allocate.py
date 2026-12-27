@@ -800,7 +800,7 @@ def allocate_bits_budget(
                 )
                 if floor > lower_bits:
                     continue  # Can't downgrade this tensor (floor prevents it)
-                savings = (base_bits - lower_bits) * n_blocks
+                savings = (tensor_bits[name] - lower_bits) * n_blocks
                 tensor_bits[name] = lower_bits
                 remaining -= savings
 
@@ -1230,7 +1230,7 @@ def allocate_bits_budget_compact(
                 )
                 if floor > lower_bits:
                     continue
-                savings = (base_bits - lower_bits) * n_blocks
+                savings = (tensor_bits[name] - lower_bits) * n_blocks
                 tensor_bits[name] = lower_bits
                 remaining -= savings
 
