@@ -232,6 +232,12 @@ class ZayaCCAAttention(nn.Module):
     ) -> mx.array:
         B, L, _ = x.shape
         kv_cache, state_cache = self._state_cache(cache)
+        offset = kv_cache.offset if kv_cache is not None else 0
+        if isinstance(offset, mx.array):
+            # Left padding has negative positions. Keep its embeddings out of
+            # the causal convolutions and the previous-token value projection.
+            valid = offset.reshape(-1, 1) + mx.arange(L) >= 0
+            x = mx.where(valid[..., None], x, 0)
 
         q_pre = self.qkv.linear_q(x).reshape(B, L, self.n_heads, self.head_dim)
         k_pre = self.qkv.linear_k(x).reshape(B, L, self.n_kv_heads, self.head_dim)
@@ -285,7 +291,6 @@ class ZayaCCAAttention(nn.Module):
         keys = keys.transpose(0, 2, 1, 3)
         values = values.transpose(0, 2, 1, 3)
 
-        offset = kv_cache.offset if kv_cache is not None else 0
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
         if kv_cache is not None:

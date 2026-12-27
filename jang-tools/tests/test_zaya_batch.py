@@ -10,8 +10,8 @@ pytest.importorskip("mlx_lm")
 
 
 @pytest.mark.parametrize("module", ["jang_tools.zaya.model", "examples.runtimes.models.zaya"])
-@pytest.mark.parametrize("merge_filled", [True, False])
-def test_zaya_unequal_chats(module, merge_filled, monkeypatch):
+@pytest.mark.parametrize("prefill", ["merge", "right", "left"])
+def test_zaya_unequal_chats(module, prefill, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     zaya = importlib.import_module(module)
     mx.random.seed(12)
@@ -22,7 +22,7 @@ def test_zaya_unequal_chats(module, merge_filled, monkeypatch):
     ))
     prompts = [list(range(1, 20)), list(range(30, 37))]
     rows = [model.make_cache(), model.make_cache()]
-    if merge_filled:
+    if prefill == "merge":
         for prompt, cache in zip(prompts, rows):
             mx.eval(model(mx.array([prompt]), cache=cache))
     batch = [a.merge([a, b]) for a, b in zip(*rows)]
@@ -38,8 +38,18 @@ def test_zaya_unequal_chats(module, merge_filled, monkeypatch):
         for c in batch:
             c.finalize()
 
-    if not merge_filled:
+    if prefill == "right":
         append_padded(prompts)
+    elif prefill == "left":
+        # Exercise the convolution as well as the previous-token value path.
+        for layer in model.layers[::2]:
+            layer.self_attn.qkv.temp = mx.ones_like(layer.self_attn.qkv.temp)
+        padding = [0, len(prompts[0]) - len(prompts[1])]
+        for c in batch[::2]:
+            c[0].prepare(left_padding=padding)
+        ids = mx.array([prompts[0], [0] * padding[1] + prompts[1]])
+        for start in range(0, ids.shape[1], 5):
+            mx.eval(model(ids[:, start:start + 5], cache=batch))
     for turn in range(2):
         if turn:
             # Reverse which row finishes first. Some pieces are all padding for it.
