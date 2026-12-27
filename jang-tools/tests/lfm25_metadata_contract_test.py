@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import mlx.core as mx
 import numpy as np
 import pytest
 
@@ -26,7 +27,7 @@ from jang_tools.lfm25.convert import (
     _awq_scale,
     tier_bits,
 )
-from jang_tools.lfm25.qat_gptq import pack_self_test
+from jang_tools.lfm25.qat_gptq import AffineGrid, pack_self_test
 
 BUNDLES = [
     Path("~/.mlxstudio/models/JANGQ-AI/LFM2.5-2.6B-MXFP8").expanduser(),
@@ -94,7 +95,22 @@ def test_card_documented_sampling_matches_vendor_card():
 
 
 def test_pack_parity():
-    pack_self_test()
+    with mx.stream(mx.cpu):
+        pack_self_test()
+
+
+def test_pack_parity_rejects_a_changed_code(monkeypatch):
+    emit = AffineGrid.emit
+
+    def change_one_code(self, base, codes):
+        arrays = emit(self, base, codes)
+        if self.bits == 8 and self.gs == 64:
+            arrays[f"{base}.weight"][0, 0] ^= 1
+        return arrays
+
+    monkeypatch.setattr(AffineGrid, "emit", change_one_code)
+    with mx.stream(mx.cpu), pytest.raises(SystemExit, match=r"\(runtime\) bits=8 gs=64"):
+        pack_self_test()
 
 
 def test_template_preopens_think_static_analysis(tmp_path):

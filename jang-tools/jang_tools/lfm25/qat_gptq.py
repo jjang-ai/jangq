@@ -192,10 +192,13 @@ def pack_self_test() -> None:
                 bits=bits,
             )
         )
-        # The MLX kernel dequantizes at the scales' dtype (f16); the grid
-        # models it in f32 — agreement is only expected to f16 precision.
-        if not np.allclose(deq_mine, np.asarray(deq_mx, dtype=np.float32),
-                           atol=1e-3, rtol=2e-3):
+        # The runtime computes in the scales' dtype (f16), the grid in f32, so
+        # they agree to f16 precision. MLX on the CPU also rounds the product
+        # before it adds the bias. Near zero that error can exceed the tolerance.
+        product = (grid.s_safe * codes).astype(np.float16)
+        two_steps = product + grid.b_exp.astype(np.float16)
+        close = np.isclose(deq_mine, np.asarray(deq_mx, dtype=np.float32), atol=1e-3, rtol=2e-3)
+        if not np.all(close | (np.asarray(deq_mx) == two_steps)):
             raise SystemExit(f"AFFINE PACK SELF-TEST FAILED (runtime) bits={bits} gs={gs}")
     w = rng.standard_normal((8, 512)).astype(np.float32)
     qw, sc = mx.quantize(mx.array(w), group_size=32, bits=8, mode="mxfp8")
