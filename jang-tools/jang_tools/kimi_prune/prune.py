@@ -38,6 +38,8 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from .weight_loader import build_index
+
 
 # Kimi K2.6 tensor key patterns (prefix = language_model.model.layers.L)
 EXPERT_RE = re.compile(
@@ -87,12 +89,50 @@ def build_renumber(plan: dict) -> dict[int, dict[int, int]]:
     return rn
 
 
+def _check_plan(src: Path, plan: dict, renumber: dict[int, dict[int, int]]) -> None:
+    """Check the plan against the source model before anything is written.
+
+    A plan with a missing or misnumbered row would leave that layer intact
+    behind a config declaring fewer experts for every layer.
+    """
+    n_keep, n_drop = plan["n_keep_per_layer"], plan["n_drop_per_layer"]
+    n_exp = plan["n_experts_per_layer"]
+    if not 0 < n_keep <= n_exp or n_drop != n_exp - n_keep:
+        raise ValueError("Inconsistent expert counts in prune plan")
+    for row in plan["per_layer"]:
+        if (len(row["keep"]) != n_keep or len(row["drop"]) != n_drop
+                or set(row["keep"] + row["drop"]) != set(range(n_exp))):
+            raise ValueError(f"Invalid expert selection for layer {row['layer']}")
+
+    routers = set()
+    index = build_index(src)
+    for shard in index.shards:
+        with safe_open(shard, framework="pt") as f:
+            for key in f.keys():
+                router = ROUTER_WEIGHT_RE.match(key)
+                if router:
+                    routers.add(int(router["layer"]))
+                gate = router or ROUTER_BIAS_RE.match(key)
+                if gate and (int(gate["layer"]) not in renumber
+                             or f.get_slice(key).get_shape()[0] != n_exp):
+                    raise ValueError(f"Prune plan does not match router tensor {key}")
+                if ".mlp.experts." in key:
+                    expert = EXPERT_RE.match(key)
+                    if not expert or int(expert["expert"]) not in renumber.get(int(expert["layer"]), {}):
+                        raise ValueError(f"Cannot match routed expert to prune plan: {key}")
+    if not routers or routers != set(renumber) or len(routers) != len(plan["per_layer"]):
+        raise ValueError("Prune plan must cover every router layer exactly once")
+
+
 def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
     plan = json.loads(plan_path.read_text())
+    if "n_keep_per_layer" not in plan or "n_drop_per_layer" not in plan:
+        raise ValueError("Missing per-layer expert counts. Regenerate the plan with score.")
     n_keep = plan["n_keep_per_layer"]
     n_drop = plan["n_drop_per_layer"]
     n_exp = plan["n_experts_per_layer"]
     renumber = build_renumber(plan)
+    _check_plan(src, plan, renumber)
 
     dst.mkdir(parents=True, exist_ok=True)
     shards = sorted(src.glob("model-*.safetensors"))
