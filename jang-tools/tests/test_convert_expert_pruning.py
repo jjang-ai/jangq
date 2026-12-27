@@ -59,16 +59,38 @@ def _source(src, family="qwen3_5_moe", *, repeat=1):
         save_file(dict(list(weights.items())[i::2]), src / f"model-0000{i+1}-of-00002.safetensors")
 
 
+def _to_fp8(src):
+    """Store the experts as FP8 with scales, one per expert in a stack."""
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file as save_torch
+
+    for file in src.glob("*.safetensors"):
+        out = {}
+        for name, array in load_file(file).items():
+            tensor = torch.from_numpy(array)
+            if ".experts." in name:
+                # The four source experts get different scales, also when repeated.
+                n = tensor.shape[0] if tensor.ndim == 3 else 1
+                scale = torch.tensor([0.5, 0.25, 2.0, 1.0]).repeat(n)[:n]
+                out[name + "_scale_inv"] = scale.reshape(-1, 1, 1) if tensor.ndim == 3 else scale
+                tensor = tensor.to(torch.float8_e4m3fn)
+            out[name] = tensor
+        save_torch(out, file)
+
+
 def _convert(monkeypatch, src, dst, *options):
     monkeypatch.setattr(sys, "argv", ["jang", "convert", str(src), "-o", str(dst), *options])
     main()
     owners = json.loads((dst / "model.safetensors.index.json").read_text())["weight_map"]
-    return {k: v for file in set(owners.values()) for k, v in load_file(dst / file).items()}
+    # The FP8 scales are applied to the weights. The converter also copies them as they are.
+    return {k: v for file in set(owners.values()) for k, v in load_file(dst / file).items()
+            if "_scale_inv" not in k}
 
 
 @pytest.mark.parametrize("family", ["qwen3_moe", "nemotron_h", "qwen3_5_moe"])
 @pytest.mark.parametrize("mapped", [False, True])
-def test_all_projections_follow_router_rows(tmp_path, monkeypatch, family, mapped):
+@pytest.mark.parametrize("fp8", [False, True])
+def test_all_projections_follow_router_rows(tmp_path, monkeypatch, family, mapped, fp8):
     pytest.importorskip("mlx.core")
     pytest.importorskip("torch")
     src = tmp_path / "src"
@@ -79,6 +101,9 @@ def test_all_projections_follow_router_rows(tmp_path, monkeypatch, family, mappe
         # the regular packing path in the unpruned reference.
         reference = tmp_path / "reference"
         _source(reference, family, repeat=2)
+    if fp8:
+        for path in {src, reference}:
+            _to_fp8(path)
     full = _convert(monkeypatch, reference, tmp_path / "full")
     options = ["--expert-prune-keep", "2"]
     keep = [[1, 3], [0, 2]]

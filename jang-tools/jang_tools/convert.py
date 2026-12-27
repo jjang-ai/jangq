@@ -435,6 +435,9 @@ def _plan_expert_pruning(
             for name in f.keys():
                 if name.endswith(".importance") or _is_vision_tensor_name(name):
                     continue
+                # FP8 scales are read together with their weight, before pruning.
+                if "_scale_inv" in name or "activation_scale" in name:
+                    continue
                 if not (".experts." in name or ".switch_mlp." in name or ".gate." in name
                         or name.endswith(".e_score_correction_bias")):
                     continue
