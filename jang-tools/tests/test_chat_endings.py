@@ -49,3 +49,13 @@ def test_streaming_end(prefix, stop, tmp_path, monkeypatch, capsys):
     assert "[CONTENT] é\n" in text and "content:   'é'" in text
     assert ("[REASONING] x" in text) == bool(prefix)
     assert next(ids) == 2
+
+
+def test_streaming_keeps_a_last_replacement_character(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("mlx_lm")
+    from jang_tools import load_jangtq
+    generate = importlib.import_module("mlx_lm.generate")
+    monkeypatch.setattr(load_jangtq, "load_jangtq_model", lambda path: (None, Tokens()))
+    monkeypatch.setattr(generate, "generate_step", lambda **kw: ((i, None) for i in [0, 1, 9, 10, 11, 4]))
+    run_example("dsv4_flash/05_streaming_generation", tmp_path, monkeypatch)
+    assert "[CONTENT] é\ufffd\n" in capsys.readouterr().out

@@ -10,7 +10,8 @@ class Tokens:
 
     def __init__(self):
         # The first two tokens contain the individual bytes of é.
-        vocab = ["Ã", "©", "x", "!", "<end>", "<more>", "<think>", "</think>", "<extra>"]
+        vocab = ["Ã", "©", "x", "!", "<end>", "<more>", "<think>", "</think>", "<extra>",
+                 "ï", "¿", "½"]  # the last three are the bytes of a real U+FFFD
         self.codec = Tokenizer(models.BPE(vocab={s: i for i, s in enumerate(vocab)}, merges=[]))
         self.codec.decoder = decoders.ByteLevel()
 
@@ -34,7 +35,7 @@ class Scores:
 
     def logits(self, *args, **kwargs):
         self.calls += 1
-        return mx.eye(9)[next(self.ids, 2)][None, None]
+        return mx.eye(12)[next(self.ids, 2)][None, None]
 
     def __call__(self, *args, **kwargs):
         return self.logits(), []

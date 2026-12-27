@@ -39,6 +39,7 @@ def collect_eos_ids(tokenizer, model_path=None) -> set[int]:
     return eos
 
 
-def decode_delta(tokenizer, ids, sent):
-    """Hold incomplete UTF-8 bytes until the next token completes them."""
-    return tokenizer.decode(ids).rstrip("\ufffd")[sent:]
+def decode_delta(tokenizer, ids, sent, *, final=False):
+    """Hold incomplete UTF-8 bytes until the next token completes them, or the reply ends."""
+    text = tokenizer.decode(ids)
+    return (text if final else text.rstrip("\ufffd"))[sent:]

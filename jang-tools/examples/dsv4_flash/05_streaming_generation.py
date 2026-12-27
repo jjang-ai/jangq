@@ -140,7 +140,7 @@ def main():
         delta = decode_delta(tok, out_ids, sent)
         sent += len(delta)
         emit(delta)
-    emit("", final=True)
+    emit(decode_delta(tok, out_ids, sent, final=True), final=True)
     print("\n\n=== Final ===")
     print(f"reasoning: {len(splitter.reasoning)} chars")
     print(f"content:   {splitter.content!r}")

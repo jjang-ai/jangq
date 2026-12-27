@@ -60,7 +60,7 @@ def greedy(model: Model, ids, max_tokens: int, eos_ids, tok=None, chunk: int = 3
         tokens_meta.append(time.time() - step_t)
     dt = time.time() - t0
     if tok is not None:
-        print()
+        print(decode_delta(tok, [i for i in out if i not in eos_ids], sent, final=True))
     return out, dt, tokens_meta
 
 

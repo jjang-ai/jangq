@@ -24,6 +24,17 @@ def test_qwen_stream(stop, capsys):
     assert model.calls == 3
 
 
+@pytest.mark.parametrize("limit", [5, 6])
+def test_qwen_stream_keeps_a_last_replacement_character(limit, capsys):
+    from jang_tools.qwen4_exp.generate import greedy
+
+    class Target(Scores):
+        __call__ = Scores.logits
+
+    greedy(Target([0, 1, 9, 10, 11, 4]), [3], limit, {4}, Tokens())
+    assert capsys.readouterr().out == "é\ufffd\n"
+
+
 @pytest.mark.parametrize("family", ["laguna", "mistral3"])
 @pytest.mark.parametrize("stop", [4, 5, 8])
 def test_runtime_cli(family, stop, tmp_path, capsys, monkeypatch):
