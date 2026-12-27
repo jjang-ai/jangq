@@ -45,27 +45,24 @@ def _extract_answer(response: str, thinking: bool) -> tuple[str | None, bool, st
     clean = response
 
     if thinking:
-        if "<think>" in response:
-            think_closed = "</think>" in response
-            # Get everything after the last </think>
-            if think_closed:
-                clean = response.split("</think>")[-1].strip()
-            else:
-                # Thinking wasn't closed — extract any letter from full response
-                clean = response
+        # Never grade an unfinished thought.
+        clean = response.rsplit("</think>", 1)[-1]
+        if "<think>" in clean:
+            return None, False, ""
 
     # Remove common tags
     clean = clean.replace("<|im_end|>", "").strip()
 
     # Extract answer letter — search smart, not just first occurrence.
     # The response may contain math notation with A/B/C/D letters.
-    # Priority: explicit answer patterns > last standalone letter > first letter
+    # Priority: explicit answer patterns > last standalone letter
     import re
     pred = None
 
     # 1. Look for explicit answer patterns (highest confidence)
     patterns = [
-        r"(?:answer|option|correct)\s*(?:is|:)\s*\(?([A-D])\)?",  # "answer is B", "option: C"
+        # "answer is B", "option: C". A small letter must end the phrase: "the answer is a prime" is no vote.
+        r"(?:answer|option|correct)\s*(?:is|:)\s*\(?((?-i:[A-D]\b|[a-d](?=[).]|\s*$)))\)?",
         r"\b([A-D])\.\s*$",                                        # ends with "B." on last line
         r"^\s*([A-D])\s*$",                                        # standalone letter on a line
         r"\*\*([A-D])\*\*",                                        # **B** (bold)
@@ -77,20 +74,11 @@ def _extract_answer(response: str, thinking: bool) -> tuple[str | None, bool, st
             pred = m.group(1).upper()
             break
 
-    # 2. If no pattern matched, check last 50 chars for a standalone letter
+    # Keep the fallback case-sensitive so an article like "a" is not a vote.
     if pred is None:
-        tail = clean[-50:] if len(clean) > 50 else clean
-        for ch in reversed(tail.upper()):
-            if ch in "ABCD":
-                pred = ch
-                break
-
-    # 3. Last resort: first letter in response (least reliable)
-    if pred is None:
-        for ch in clean.upper():
-            if ch in "ABCD":
-                pred = ch
-                break
+        letters = re.findall(r"\b[A-D]\b", clean)
+        if letters:
+            pred = letters[-1]
 
     return pred, think_closed, clean
 
@@ -210,7 +198,9 @@ def run_mmlu(
                     )
 
                     # Check if thinking was closed and answer given
-                    pred, think_closed, clean = _extract_answer(response, thinking=True)
+                    opened = templated.rstrip().endswith("<think>")
+                    pred, think_closed, clean = _extract_answer(
+                        "<think>" + response if opened else response, thinking=True)
 
                     if pred is None and not think_closed:
                         # Thinking ran out of tokens without closing — force answer
