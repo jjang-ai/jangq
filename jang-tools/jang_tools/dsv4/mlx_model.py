@@ -3886,7 +3886,7 @@ class Model(nn.Module):
     def make_cache(self):
         """Build the per-layer native DSV4 cache topology.
 
-        With ``DSV4_LONG_CTX=1``, every attention layer owns a bounded local
+        With ``DSV4_LONG_CTX=1``, the default, every attention layer owns a bounded local
         SWA ring.  Compressed layers wrap that ring in ``DeepseekV4Cache`` so
         their CSA/HCA compressor and sparse-indexer state survives across
         chunks; zero-compression layers use a plain ``RotatingKVCache``.  The
@@ -3900,7 +3900,7 @@ class Model(nn.Module):
         """
         from mlx_lm.models.cache import KVCache, RotatingKVCache
         import os
-        long_ctx = os.environ.get("DSV4_LONG_CTX", "0") == "1"
+        long_ctx = os.environ.get("DSV4_LONG_CTX", "1") == "1"
         pool_quant = os.environ.get("DSV4_POOL_QUANT", "0") == "1"
         pool_cache_cls = DeepseekV4Cache
         if pool_quant:
