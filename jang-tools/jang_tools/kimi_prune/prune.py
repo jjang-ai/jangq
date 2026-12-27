@@ -171,13 +171,15 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
                 out[k] = f.get_tensor(k)
                 stats.passthrough += 1
 
+        dst_shard = dst / sp.name
         if indexed:
             # A shard containing only dropped experts has no entry in the new index.
+            # An earlier run into the same folder may have left one of this name.
             if not out:
+                dst_shard.unlink(missing_ok=True)
                 continue
             weight_map.update(dict.fromkeys(out, sp.name))
             tensor_bytes += sum(t.nbytes for t in out.values())
-        dst_shard = dst / sp.name
         save_file(out, str(dst_shard))
         print(f"  shard {shard_i+1}/{len(shards)}  {sp.name}  "
               f"({len(out)} tensors  {time.time()-t0:.0f}s total)", flush=True)

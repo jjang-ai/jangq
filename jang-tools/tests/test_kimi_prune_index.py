@@ -9,7 +9,8 @@ from safetensors.torch import load_file, save_file
 from jang_tools.kimi_prune.prune import execute
 
 
-def test_pruned_index_tracks_renumbered_experts_across_shards(tmp_path):
+@pytest.mark.parametrize("rerun", [False, True])
+def test_pruned_index_tracks_renumbered_experts_across_shards(tmp_path, rerun):
     src, dst = tmp_path / "src", tmp_path / "dst"
     src.mkdir()
     cfg = dict(n_routed_experts=4, n_shared_experts=1, num_experts_per_tok=2,
@@ -17,9 +18,12 @@ def test_pruned_index_tracks_renumbered_experts_across_shards(tmp_path):
     (src / "config.json").write_text(json.dumps({"text_config": cfg}))
     (src / "tokenizer.json").write_text("{}")
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps(dict(n_keep_per_layer=2, n_drop_per_layer=2,
-                                    n_experts_per_layer=4, base_ratio=0.5,
-                                    per_layer=[dict(layer=1, keep=[1, 3], drop=[0, 2])])))
+
+    def prune(keep, drop):
+        plan.write_text(json.dumps(dict(n_keep_per_layer=2, n_drop_per_layer=2,
+                                        n_experts_per_layer=4, base_ratio=0.5,
+                                        per_layer=[dict(layer=1, keep=keep, drop=drop)])))
+        execute(src, dst, plan)
 
     layers = "language_model.model.layers"
     mlp = f"{layers}.1.mlp"
@@ -60,7 +64,9 @@ def test_pruned_index_tracks_renumbered_experts_across_shards(tmp_path):
     size = sum(t.nbytes for shard in shards for t in shard.values())
     (src / index).write_text(json.dumps({"metadata": {"total_size": size}, "weight_map": owners}))
 
-    execute(src, dst, plan)
+    if rerun:
+        prune([0, 2], [1, 3])  # Fills the middle shard, which the next plan empties.
+    prune([1, 3], [0, 2])
 
     files = sorted(dst.glob("*.safetensors"))
     result = json.loads((dst / index).read_text())
