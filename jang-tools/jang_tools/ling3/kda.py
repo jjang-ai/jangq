@@ -11,9 +11,9 @@ The gated delta rule, per head, with state ``S`` of shape ``[K, V]``:
     S_t = (I - beta_t k_t k_t^T) D_t S_{t-1} + beta_t k_t v_t^T
     o_t = S_t^T (q_t * scale)
 
-where the gate is fused in the kernel as
+where the default safe gate is
 
-    g_t = clamp(-exp(A_log) * softplus(f_proj(x) + dt_bias), min=lower_bound)
+    g_t = lower_bound * sigmoid(exp(A_log) * (f_proj(x) + dt_bias))
 
 and ``q``/``k`` are L2-normalized along the head dim before entering the
 recurrence (``use_qk_l2norm_in_kernel=True``), ``beta = sigmoid(b_proj(x))``,
@@ -40,25 +40,25 @@ def kda_gate(
     dt_bias: mx.array,
     lower_bound: float | None = -5.0,
 ) -> mx.array:
-    """Fused KDA decay gate: ``-exp(A_log) * softplus(f + dt_bias)``.
+    """KDA decay gate with optional safe gating.
 
     Args:
         f: raw gate projection, shape ``[B, T, H, D]``.
         A_log: shape ``[H]``, fp32 in the checkpoint.
         dt_bias: shape ``[H * D]``, fp32 in the checkpoint.
-        lower_bound: clamp floor (``kda_lower_bound``); ``None`` disables.
+        lower_bound: safe gate bound, or ``None`` for the softplus gate.
 
     Returns:
         Log-space per-channel decay, shape ``[B, T, H, D]``, fp32.
     """
     B, T, H, D = f.shape
     f = f.astype(mx.float32) + dt_bias.astype(mx.float32).reshape(H, D)
+    rate = mx.exp(A_log.astype(mx.float32)).reshape(1, 1, H, 1)
+    if lower_bound is not None:
+        return lower_bound * mx.sigmoid(rate * f)
     # softplus, computed stably: log1p(exp(-|x|)) + max(x, 0)
     sp = mx.log1p(mx.exp(-mx.abs(f))) + mx.maximum(f, 0.0)
-    g = -mx.exp(A_log.astype(mx.float32)).reshape(1, 1, H, 1) * sp
-    if lower_bound is not None:
-        g = mx.maximum(g, lower_bound)
-    return g
+    return -rate * sp
 
 
 def l2norm(x: mx.array, eps: float = 1e-6) -> mx.array:

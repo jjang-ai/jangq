@@ -21,11 +21,11 @@ Faithful port of transformers `modeling_glm5_next.py` (main, 2026-08-29):
   * MTP layer 45 is dropped at load (same as the HF reference's
     _keys_to_ignore); the CONVERTER still carries its weights in the bundle.
 
-KDA core (gate math differs from Ling-3.0!):
+KDA core:
     g = lower_bound * sigmoid(exp(A_log) * (f_b(f_a(x)) + dt_bias))   # per-channel
-i.e. a smooth (-5, 0) log-decay, NOT Ling's clamped -exp*softplus. The
-recurrence itself (delta rule, l2-normed q/k, beta=sigmoid(b_proj)) is the
-same as `jang_tools.ling3.kda`, which this module reuses.
+i.e. a smooth (-5, 0) log-decay, as in Ling 3. The recurrence itself
+(delta rule, l2-normed q/k, beta=sigmoid(b_proj)) is the same as
+`jang_tools.ling3.kda`, which this module reuses.
 """
 
 from __future__ import annotations
