@@ -61,6 +61,7 @@ def load_mxtq_model(model_path, skip_params_eval=False):
     _needs_vlm_remap = hasattr(model, "language_model") and "text_config" in model_config
     tq_count = 0
     all_weights = {}
+    tq_groups = {}  # The writer can flush between packed codes and norms.
 
     for shard_i, sf_path in enumerate(weight_files):
         weights = mx.load(str(sf_path))
@@ -76,7 +77,6 @@ def load_mxtq_model(model_path, skip_params_eval=False):
                     remapped[k] = v
             weights = remapped
 
-        tq_groups = {}
         regular = {}
         for k, v in weights.items():
             if k.endswith(".tq_packed"):
@@ -88,9 +88,10 @@ def load_mxtq_model(model_path, skip_params_eval=False):
             else:
                 regular[k] = v
 
-        for base, parts in tq_groups.items():
+        for base, parts in list(tq_groups.items()):
             if "packed" not in parts or "norms" not in parts:
                 continue
+            del tq_groups[base]
             packed = parts["packed"]
             norms = parts["norms"]
 
@@ -143,6 +144,9 @@ def load_mxtq_model(model_path, skip_params_eval=False):
         if (shard_i + 1) % 10 == 0:
             print(f"  shard {shard_i + 1}/{len(weight_files)}, {tq_count} TQ tensors dequanted", flush=True)
 
+    if tq_groups:
+        raise ValueError(f"Incomplete MXTQ projection: {next(iter(tq_groups))}")
+
     print(f"  All shards loaded ({len(all_weights)} keys as numpy)", flush=True)
 
     # Stack experts in numpy (avoids Metal resource limit from 180K mx.arrays)
@@ -183,6 +187,14 @@ def load_mxtq_model(model_path, skip_params_eval=False):
     gc.collect()
     print(f"  Post-sanitize: {len(all_weights)} keys", flush=True)
 
+    # MLX-LM only saw the on-disk scales when building the model. The
+    # converted projections now have scales too, including stacked experts.
+    nn.quantize(
+        model, group_size=AFFINE_GROUP_SIZE, bits=2,
+        class_predicate=lambda path, module: (
+            hasattr(module, "to_quantized") and f"{path}.scales" in all_weights
+        ),
+    )
     model.load_weights(list(all_weights.items()), strict=False)
     del all_weights
     gc.collect()

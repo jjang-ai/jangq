@@ -90,6 +90,86 @@ def test_bundle_weights(bundle, tmp_path, kind, layout, monkeypatch):
         norms = tq["model.layers.0.mlp.up_proj.tq_norms"]
         want = mx.quantize(_dequant_tq(mx.array(packed), mx.array(norms), 2, 64), group_size=64, bits=2)
         np.testing.assert_array_equal(np.array(proj.weight), np.array(want[0]))
+        scores = np.array(model(mx.array([[2, 4, 5]])))
+        assert scores.shape == (1, 3, 64) and np.isfinite(scores).all()
+
+
+@pytest.mark.parametrize("first_part", ["packed", "norms", "missing"])
+def test_mxtq_split_projection(bundle, tmp_path, first_part):
+    import mlx.core as mx
+    from jang_tools.load_mxtq import load_mxtq_model
+
+    regular, tq = bundle
+    base = "model.layers.0.mlp.up_proj"
+    config = tmp_path / "config.json"
+    cfg = json.loads(config.read_text())
+    cfg["quantization"] = {"group_size": 64, "bits": 2, base: {"bits": 2, "group_size": 64}}
+    config.write_text(json.dumps(cfg))
+    first = "model-00001-of-00002.safetensors"
+    second = "model-00002-of-00002.safetensors"
+
+    def load(a, b):
+        save_file(a, tmp_path / first)
+        save_file(b, tmp_path / second)
+        owners = {**dict.fromkeys(a, first), **dict.fromkeys(b, second)}
+        (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": owners}))
+        return load_mxtq_model(tmp_path)[0]
+
+    ids = mx.array([[2, 4, 5]])
+    expected = np.array(load(regular, tq)(ids))
+    if first_part == "missing":
+        del tq[base + ".tq_norms"]
+        with pytest.raises(ValueError, match="up_proj"):
+            load(regular, tq)
+    else:
+        key = base + ".tq_" + first_part
+        actual = load({**regular, key: tq.pop(key)}, tq)
+        np.testing.assert_array_equal(np.array(actual(ids)), expected)
+
+
+def test_mxtq_convert_and_prompt(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    mx = pytest.importorskip("mlx.core")
+    glm = pytest.importorskip("mlx_lm.models.glm4_moe")
+    from mlx.utils import tree_flatten
+    from tokenizers import Tokenizer, models
+    from jang_tools.load_mxtq import load_mxtq_model
+
+    # A multiple of 64 and 10 keeps the 3-bit shared projection unpadded.
+    cfg = dict(model_type="glm4_moe", vocab_size=64, hidden_size=320,
+               intermediate_size=640, moe_intermediate_size=320, num_hidden_layers=1,
+               num_attention_heads=4, num_key_value_heads=2, n_routed_experts=2,
+               n_shared_experts=1, num_experts_per_tok=1, head_dim=80,
+               max_position_embeddings=256, norm_topk_prob=True, n_group=1, topk_group=1,
+               routed_scaling_factor=1.0, first_k_dense_replace=0, rms_norm_eps=1e-5,
+               rope_theta=10000.0, rope_scaling=None, use_qk_norm=False,
+               tie_word_embeddings=False, attention_bias=False, partial_rotary_factor=1.0)
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    Tokenizer(models.WordLevel({"<unk>": 0}, unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text('{"tokenizer_class":"PreTrainedTokenizerFast"}')
+    model = glm.Model(glm.ModelArgs(**cfg))
+    weights = {}
+    for key, value in tree_flatten(model.parameters()):
+        if ".switch_mlp." in key:
+            for e, matrix in enumerate(value):
+                weights[key.replace(".switch_mlp.", f".experts.{e}.")] = np.array(matrix, dtype=np.float16)
+        else:
+            weights[key] = np.array(value, dtype=np.float16)
+    name = "model-00001-of-00001.safetensors"
+    save_file(weights, tmp_path / name)
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": dict.fromkeys(weights, name)}))
+    out = tmp_path / "out"
+    subprocess.run([sys.executable, "-m", "jang_tools.convert_mxtq"], check=True, timeout=60,
+                   env={**os.environ, "JANG_SRC": str(tmp_path), "JANG_OUT": str(out)})
+    loaded, _ = load_mxtq_model(out)
+    scores = np.array(loaded(mx.array([[2, 4, 5]])))
+    assert scores.shape == (1, 3, 64) and np.isfinite(scores).all()
+    layer = loaded.model.layers[0]
+    assert layer.mlp.switch_mlp.up_proj.bits == layer.mlp.shared_experts.up_proj.bits == 2
+    assert layer.self_attn.q_proj.bits == 8
 
 
 def test_strict_loader_uses_only_indexed_shards(tmp_path):
