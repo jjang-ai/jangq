@@ -21,23 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from .allocate import JANG_PROFILES, JANG_K_TARGETS
-from .format.aligned_safetensors import _DTYPE_BYTES
-from .inspect_source import _source_dtype_counts
+from .inspect_source import _source_bytes_per_weight
 from .profiles_cli import _JANGTQ_PROFILES
 
 
 def _source_bytes(model_dir: Path) -> int:
     """Sum of all .safetensors files. Approximates unquantized source size."""
     return sum(p.stat().st_size for p in model_dir.glob("*.safetensors"))
-
-
-def _source_bytes_per_weight(model_dir: Path) -> float:
-    """Weight by element count, including e.g. FP16 embeddings beside FP8 layers."""
-    counts = _source_dtype_counts(model_dir)
-    total = sum(counts.values())
-    if not total:
-        return 2  # assume BF16 when headers are unavailable
-    return sum(n * _DTYPE_BYTES[d] for d, n in counts.items()) / total
 
 
 def _predict_avg_bits(profile: str) -> float:

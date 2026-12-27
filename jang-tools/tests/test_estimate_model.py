@@ -201,6 +201,7 @@ def test_predict_fallback_still_works_for_dense_model(tmp_path):
 def test_estimate_uses_all_source_weights(tmp_path, layout):
     import torch
     from safetensors.torch import save_file
+    from jang_tools.inspect_source import _source_bytes_per_weight
     from jang_tools.recommend import recommend
 
     (tmp_path / "config.json").write_text('{"model_type": "llama"}')
@@ -216,5 +217,6 @@ def test_estimate_uses_all_source_weights(tmp_path, layout):
     n = sum(t.numel() for shard in shards for t in shard.values())
     assert predict(tmp_path, "JANG_4K")["predicted_output_bytes"] == pytest.approx(
         n * 4 / 8 * 1.05, rel=0.02)
+    assert _source_bytes_per_weight(tmp_path) == (2 if layout == "fp16-only" else 1.2)
     expected = "float16" if layout == "fp16-only" else "float8_e4m3fn"
     assert recommend(tmp_path)["detected"]["source_dtype"] == expected

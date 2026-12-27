@@ -329,6 +329,19 @@ final class PreflightRunnerTests: XCTestCase {
             "FP8 source must use /8 divisor — pre-M173 this returned ~26 GB (half the real need)")
     }
 
+    func test_estimateOutputBytes_mixed_source_uses_measured_average() {
+        // 60% BF16 and 40% FP8 weights: 1.6 bytes each on average.
+        let plan = ConversionPlan()
+        plan.profile = "JANG_4K"
+        plan.detected = .init(modelType: "deepseek_v3", isMoE: true, numExperts: 256,
+                              isVL: false, isVideoVL: false, hasGenerationConfig: true,
+                              dtype: .bf16, totalBytes: 160_000_000_000, shardCount: 1,
+                              bytesPerWeight: 1.6)
+        let est = PreflightRunner.estimateOutputBytes(plan: plan, profiles: .frozen)
+        // 100 G weights × 4/8 × 1.05 = 52.5 GB
+        XCTAssertEqual(est, 52_500_000_000, accuracy: 1_000_000_000)
+    }
+
     func test_estimateOutputBytes_bf16_source_matches_pre_M173_behavior() {
         // Regression: BF16 source (the case the original formula was written
         // for) must still produce the same answer post-M173.

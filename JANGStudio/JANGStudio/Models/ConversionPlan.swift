@@ -17,10 +17,13 @@ struct ArchitectureSummary: Codable, Equatable {
     let dtype: SourceDtype
     let totalBytes: Int64
     let shardCount: Int
+    /// Average over all weights of the source, which can mix e.g. FP8 and BF16.
+    let bytesPerWeight: Double?
 
     init(modelType: String, isMoE: Bool, numExperts: Int, isVL: Bool,
          isVideoVL: Bool = false, hasGenerationConfig: Bool = false,
-         dtype: SourceDtype, totalBytes: Int64, shardCount: Int) {
+         dtype: SourceDtype, totalBytes: Int64, shardCount: Int,
+         bytesPerWeight: Double? = nil) {
         self.modelType = modelType
         self.isMoE = isMoE
         self.numExperts = numExperts
@@ -30,6 +33,7 @@ struct ArchitectureSummary: Codable, Equatable {
         self.dtype = dtype
         self.totalBytes = totalBytes
         self.shardCount = shardCount
+        self.bytesPerWeight = bytesPerWeight
     }
 }
 

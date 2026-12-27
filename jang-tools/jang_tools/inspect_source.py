@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from .format.aligned_safetensors import _read_header
+from .format.aligned_safetensors import _DTYPE_BYTES, _read_header
 
 # v1 JANGTQ whitelist — synced with JANG Studio spec §2.5
 _JANGTQ_V1_WHITELIST = {"qwen3_5_moe", "minimax_m2"}
@@ -31,6 +31,15 @@ def _source_dtype_counts(model_path: Path) -> Counter:
     except (OSError, ValueError, TypeError, KeyError):
         return Counter()
     return counts
+
+
+def _source_bytes_per_weight(model_dir: Path) -> float:
+    """Weight by element count, including e.g. FP16 embeddings beside FP8 layers."""
+    counts = _source_dtype_counts(model_dir)
+    total = sum(counts.values())
+    if not total:
+        return 2  # assume BF16 when headers are unavailable
+    return sum(n * _DTYPE_BYTES[d] for d, n in counts.items()) / total
 
 
 def _sniff_dtype(model_path: Path) -> str:
@@ -120,6 +129,7 @@ def cmd_inspect_source(args) -> None:
         "num_hidden_layers": int(cfg.get("num_hidden_layers", 0)),
         "hidden_size": int(cfg.get("hidden_size", 0)),
         "dtype": _sniff_dtype(src),
+        "bytes_per_weight": _source_bytes_per_weight(src),
         "total_bytes": _total_bytes(src),
         "shard_count": len(list(src.glob("*.safetensors"))),
         "jangtq_compatible": model_type in _JANGTQ_V1_WHITELIST,
