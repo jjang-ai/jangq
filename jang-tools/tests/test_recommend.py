@@ -398,14 +398,15 @@ def test_expert_counts_agree_on_inspection_and_size(tmp_path, key, nested, capsy
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_expert_groups_listed_separately(tmp_path, nested, capsys):
+@pytest.mark.parametrize("counts, width", [([64, 64], 1024), ([64, 8], 1422)])
+def test_expert_groups_listed_separately(tmp_path, nested, counts, width, capsys):
     from types import SimpleNamespace
     from jang_tools.inspect_source import cmd_inspect_source
     from jang_tools.estimate_model import predict
 
-    # Expert sizes as in ERNIE 4.5 VL: text and vision experts in two groups.
-    groups = {"moe_num_experts": [64, 64], "moe_intermediate_size": [1536, 512]}
-    merged = {"moe_num_experts": 128, "moe_intermediate_size": 1024}
+    # Expert widths as in ERNIE 4.5 VL: text and vision experts in two groups.
+    groups = {"moe_num_experts": counts, "moe_intermediate_size": [1536, 512]}
+    merged = {"moe_num_experts": sum(counts), "moe_intermediate_size": width}
     results = []
     for name, sizes in (("groups", groups), ("merged", merged)):
         cfg = {"model_type": "ernie4_5_moe_vl", "hidden_size": 2560, "num_hidden_layers": 28,
@@ -414,7 +415,7 @@ def test_expert_groups_listed_separately(tmp_path, nested, capsys):
         cmd_inspect_source(SimpleNamespace(model=path, json=True))
         info = json.loads(capsys.readouterr().out)
         found = detect(path)
-        assert info["num_experts"] == found["expert_count"] == 128
+        assert info["num_experts"] == found["expert_count"] == sum(counts)
         assert found["family_class"] == "moe_standard" and found["pipeline_family"]
         assert found.pop("has_expert_groups") == (name == "groups")
         del found["name_or_path"]

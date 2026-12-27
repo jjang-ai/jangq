@@ -48,15 +48,18 @@ def _merge_expert_groups(cfg: dict) -> None:
     """Turn sizes listed per expert group into one number, in place.
 
     ERNIE 4.5 VL lists text and vision experts apart, for example 64 of each
-    with widths of 1536 and 512. Add up the counts and average the widths.
+    with widths of 1536 and 512. Add up the counts and average the widths over all experts.
     """
     for section in (cfg, cfg.get("text_config") or {}):
+        counts = next((section[k] for k in _EXPERT_COUNT_KEYS if isinstance(section.get(k), list)), [])
         for key in _EXPERT_COUNT_KEYS:
             if isinstance(section.get(key), list):
                 section[key] = sum(section[key])
         for key in _EXPERT_WIDTH_KEYS:
             if isinstance(section.get(key), list):
-                section[key] = sum(section[key]) // max(1, len(section[key]))
+                widths = section[key]
+                n = counts if len(counts) == len(widths) and sum(counts) else [1] * len(widths)
+                section[key] = sum(a * b for a, b in zip(n, widths)) // max(1, sum(n))
 
 
 def _expert_count(cfg: dict) -> int:
