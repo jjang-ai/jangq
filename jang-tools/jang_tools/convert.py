@@ -407,42 +407,118 @@ def _keeps_float32_passthrough(tensor_name: str) -> bool:
     return any(name_lower.endswith(s) for s in _FLOAT32_PASSTHROUGH_SUFFIXES)
 
 
-def _compute_router_l2_keep_indices(
-    all_tensors_info: list[tuple[str, list[int], int, Path]],
-    keep_experts: int,
-    force_dtype: Optional[str] = None,
-) -> dict[int, np.ndarray]:
-    """Compute per-layer expert keep rows from router-gate row L2 scores."""
-    keep_by_layer: dict[int, np.ndarray] = {}
-    for tensor_name, shape, _n_blocks, sf_path in all_tensors_info:
-        if not _is_routed_moe_router_gate(tensor_name):
-            continue
-        layer = _layer_index(tensor_name)
-        if layer is None:
-            continue
-        with safe_open(str(sf_path), framework="numpy") as f:
-            if force_dtype == "bf16":
+def _plan_expert_pruning(
+    weight_files: list[Path],
+    num_experts: int,
+    keep_experts: int | None,
+    prune_map: str | Path | None,
+    block_size: int,
+) -> tuple[dict[str, np.ndarray], dict[str, int], int]:
+    """Check the whole layout before calibration or the first shard write.
+
+    Return source tensor -> row indices for stacked tensors and routers, and
+    source tensor -> compact slot (or -1 to drop) for individually named experts.
+    """
+    selected = _load_expert_prune_map(prune_map, keep_experts) if prune_map is not None else None
+    if selected is not None:
+        keep_experts = len(next(iter(selected.values())))
+    if not num_experts:
+        raise ValueError("Expert pruning requires a configured routed expert count")
+    if keep_experts is None or not 0 < keep_experts <= num_experts:
+        raise ValueError(f"--expert-prune-keep must be between 1 and {num_experts}")
+
+    tensors = {}
+    routers = {}
+    mtp_routers = []
+    for path in weight_files:
+        with safe_open(str(path), framework="numpy") as f:
+            for name in f.keys():
+                if name.endswith(".importance") or _is_vision_tensor_name(name):
+                    continue
+                if not (".experts." in name or ".switch_mlp." in name or ".gate." in name
+                        or name.endswith(".e_score_correction_bias")):
+                    continue
+                if name in tensors:
+                    raise ValueError(f"Duplicate expert or router tensor: {name}")
+                tensors[name] = (f.get_slice(name).get_shape(), path)
+                if _is_routed_moe_router_gate(name) and name.endswith(".weight"):
+                    if _is_mtp_tensor_name(name):
+                        mtp_routers.append(name)  # Counts its layers from 0 again.
+                        continue
+                    layer = _layer_index(name)
+                    if layer is None or layer in routers:
+                        raise ValueError(f"Cannot identify a unique router layer for {name}")
+                    routers[layer] = name
+
+    if not routers:
+        raise ValueError("Expert pruning requires routed gate weights")
+    if selected is not None and selected.keys() != routers.keys():
+        raise ValueError("Expert prune map must match the router layers exactly: "
+                         f"missing {sorted(routers.keys() - selected.keys())}, "
+                         f"extra {sorted(selected.keys() - routers.keys())}")
+
+    def check_shape(name, rank, *, individual=False):
+        if name not in tensors:
+            raise ValueError(f"Missing expert tensor: {name}")
+        shape, _ = tensors[name]
+        if len(shape) != rank or (not individual and shape[0] != num_experts):
+            raise ValueError(f"Unexpected shape for {name}: {shape} for {num_experts} experts")
+        if ".experts." in name and _get_mlx_compatible_group_size(shape[-1], block_size) is None:
+            raise ValueError(f"Cannot pack pruned experts with this input width: {name} {shape}")
+        return shape
+
+    rows = {}
+    slots = {}
+    # A prune map covers the main layers. MTP layers always rank their own router.
+    for layer, gate in [*routers.items(), *((None, name) for name in mtp_routers)]:
+        shape = check_shape(gate, 2)
+        if selected is None or layer is None:
+            path = tensors[gate][1]
+            with safe_open(str(path), framework="numpy") as f:
                 try:
-                    router = f.get_tensor(tensor_name).astype(np.float32)
+                    router = f.get_tensor(gate).astype(np.float32)
                 except (TypeError, AttributeError):
-                    router = _load_bf16_tensor(sf_path, tensor_name, shape)
-            else:
-                try:
-                    router = f.get_tensor(tensor_name).astype(np.float32)
-                except (TypeError, AttributeError):
-                    router = _load_bf16_tensor(sf_path, tensor_name, shape)
-        if router.ndim != 2:
-            raise RuntimeError(f"Router tensor {tensor_name} has unexpected shape {router.shape}")
-        if keep_experts > router.shape[0]:
-            raise RuntimeError(
-                f"expert_prune_keep={keep_experts} exceeds router experts={router.shape[0]}"
-            )
-        scores = np.sum(router * router, axis=1)
-        ranked = np.argsort(scores, kind="stable")
-        keep_by_layer[layer] = np.sort(ranked[-keep_experts:]).astype(np.int64)
-    if not keep_by_layer:
-        raise RuntimeError("--expert-prune-keep requested but no router gate tensors were found")
-    return keep_by_layer
+                    router = _load_bf16_tensor(path, gate, shape)
+            ranked = np.argsort(np.sum(router * router, axis=1), kind="stable")
+            keep = np.sort(ranked[-keep_experts:])
+        else:
+            keep = selected[layer]
+            if np.any((keep < 0) | (keep >= num_experts)):
+                raise ValueError(f"Expert index outside 0..{num_experts - 1} in layer {layer}")
+        rows[gate] = keep
+        prefix = gate.removesuffix("gate.weight")
+        for suffix in ("gate.bias", "gate.e_score_correction_bias", "e_score_correction_bias"):
+            if prefix + suffix in tensors:
+                check_shape(prefix + suffix, 1)
+                rows[prefix + suffix] = keep
+
+        experts = prefix + "experts."
+        if experts + "gate_up_proj" in tensors:
+            for proj in ("gate_up_proj", "down_proj"):
+                check_shape(experts + proj, 3)
+                rows[experts + proj] = keep
+        else:
+            # Nemotron-H has no gate projection. Mixtral uses w1/w2/w3.
+            projections = ("gate_proj", "up_proj", "down_proj")
+            if experts + "0.w1.weight" in tensors:
+                projections = ("w1", "w2", "w3")
+            elif prefix.endswith(".mixer."):
+                projections = ("up_proj", "down_proj")
+            slot = {int(old): new for new, old in enumerate(keep)}
+            for proj in projections:
+                shapes = set()
+                for expert in range(num_experts):
+                    name = f"{experts}{expert}.{proj}.weight"
+                    shapes.add(tuple(check_shape(name, 2, individual=True)))
+                    slots[name] = slot.get(expert, -1)
+                if len(shapes) != 1:
+                    raise ValueError(f"Expert shapes differ for {prefix}{proj}: {sorted(shapes)}")
+
+    unsupported = tensors.keys() - rows.keys() - slots.keys()
+    if unsupported:
+        raise ValueError(f"Unsupported expert pruning layout: {min(unsupported)}")
+    print(f"  Expert pruning: {num_experts} → {keep_experts} experts across {len(routers) + len(mtp_routers)} layers")
+    return rows, slots, keep_experts
 
 
 def _load_expert_prune_map(
@@ -751,6 +827,11 @@ def convert_model(
         _detected_family = None
 
     if _detected_family is not None and _detected_family.family in _UNIFIED_PIPELINE_FAMILIES:
+        if expert_prune_keep is not None or expert_prune_map is not None:
+            raise ValueError(
+                f"Expert pruning is unsupported for {_detected_family.family} in the unified pipeline "
+                "(--expert-prune-keep / --expert-prune-map)"
+            )
         _profile_bpw_map = {
             "JANG_1L": 2.4,
             "JANG_2S": 2.4,
@@ -909,6 +990,17 @@ def convert_model(
     if num_experts >= 512:
         print(f"  MLP asymmetry: 512+ experts → gate_proj=IMPORTANT(4-bit), down_proj=3-bit floor")
 
+    # Both calibration and incremental shard flushing can write to the destination.
+    # Validate every requested layer before either starts.
+    prune_rows, expert_slots = {}, {}
+    if expert_prune_keep is not None or expert_prune_map is not None:
+        prune_rows, expert_slots, expert_prune_keep = _plan_expert_pruning(
+            sorted(model_path.glob("*.safetensors")), num_experts, expert_prune_keep,
+            expert_prune_map, block_size,
+        )
+        if expert_prune_keep < arch_config.num_experts_per_tok:
+            raise ValueError("Cannot keep fewer experts than the router selects per token")
+
     # Step 2: Calibrate (compute importance scores)
     # Skip calibration for profile and K-quant allocation — they use tier
     # classification only, never importance scores. Saves 10-30 seconds.
@@ -1006,7 +1098,8 @@ def convert_model(
                 n_weights = 1
                 for d in shape:
                     n_weights *= d
-                if len(shape) > 2 and n_weights < 100_000:
+                # A pruned stack must be split and packed here even if it is tiny.
+                if len(shape) > 2 and n_weights < 100_000 and tensor_name not in prune_rows:
                     continue
 
                 n_blocks = (n_weights + block_size - 1) // block_size
@@ -1312,37 +1405,14 @@ def convert_model(
                 f"model_type={_model_type or 'unknown'}"
             )
 
-    expert_keep_by_layer: dict[int, np.ndarray] = {}
     original_num_experts = num_experts
-    expert_prune_method: str | None = None
-    expert_prune_evidence: str | None = None
+    expert_prune_method = expert_prune_evidence = None
     if expert_prune_map is not None:
-        expert_keep_by_layer = _load_expert_prune_map(
-            expert_prune_map,
-            keep_experts=expert_prune_keep,
-        )
-        if expert_prune_keep is None and expert_keep_by_layer:
-            expert_prune_keep = len(next(iter(expert_keep_by_layer.values())))
         expert_prune_method = "activation_router_probability_topk_per_layer"
         expert_prune_evidence = str(expert_prune_map)
-        print(
-            f"  Expert pruning: activation_profile_topk_per_layer "
-            f"{original_num_experts} → {expert_prune_keep} experts "
-            f"across {len(expert_keep_by_layer)} layers"
-        )
     elif expert_prune_keep is not None:
-        expert_keep_by_layer = _compute_router_l2_keep_indices(
-            all_tensors_info,
-            expert_prune_keep,
-            force_dtype=force_dtype,
-        )
         expert_prune_method = "router_row_l2_topk_per_layer"
         expert_prune_evidence = "router_weight_proxy"
-        print(
-            f"  Expert pruning: router_row_l2_topk_per_layer "
-            f"{original_num_experts} → {expert_prune_keep} experts "
-            f"across {len(expert_keep_by_layer)} layers"
-        )
 
     # Print summary (common for both paths)
     if n2_down_bits is not None:
@@ -1434,6 +1504,8 @@ def convert_model(
     total_tensors = len(all_tensors_info)
     for i, (tensor_name, shape, n_blocks, sf_path) in enumerate(all_tensors_info):
         progress.tick(i, total_tensors, tensor_name)
+        if expert_slots.get(tensor_name) == -1:
+            continue
         # Skip vision conv weights — Conv3d/Conv2d needs float, not uint32.
         # These are passthrough tensors that get saved as float16.
         name_lower = tensor_name.lower()
@@ -1529,15 +1601,9 @@ def convert_model(
             )
             continue
 
-        if expert_keep_by_layer:
-            layer = _layer_index(tensor_name)
-            if layer in expert_keep_by_layer and (
-                _is_n2_fused_expert_gate_up(tensor_name)
-                or _is_n2_expert_down(tensor_name)
-                or _is_routed_moe_router_gate(tensor_name)
-            ):
-                weights = weights[expert_keep_by_layer[layer], ...]
-                print(f"    Expert-pruned: {tensor_name} → {weights.shape}")
+        if tensor_name in prune_rows:
+            weights = weights[prune_rows[tensor_name]]
+            print(f"    Expert-pruned: {tensor_name} → {weights.shape}")
 
         # MoE router/gate: store as float16 passthrough (no quantization).
         # Gate routing is extremely precision-sensitive — even 8-bit quantization
@@ -1942,7 +2008,9 @@ def convert_model(
         elif _PER_EXPERT_PATTERN.match(tensor_name):
             m = _PER_EXPERT_PATTERN.match(tensor_name)
             prefix = m.group(1)
-            expert_id = int(m.group(2))
+            expert_id = expert_slots.get(tensor_name, int(m.group(2)))
+            if expert_slots:
+                prefix = _sanitize_output_tensor_name(prefix, vl_wrapped)
             wtype = m.group(3)
             group_key = (prefix, wtype)
             if group_key not in expert_buffer:
@@ -1953,9 +2021,7 @@ def convert_model(
                 "biases": mlx_biases,
             }
             # Stack and flush as soon as all experts for this group are collected
-            if not hasattr(convert_model, '_n_experts_expected'):
-                convert_model._n_experts_expected = num_experts
-            if len(expert_buffer[group_key]) >= convert_model._n_experts_expected:
+            if len(expert_buffer[group_key]) >= (expert_prune_keep or num_experts):
                 new_name = _expert_name_map(gateless_relu2).get(wtype, wtype)
                 sw_key = f"{prefix}.switch_mlp.{new_name}"
                 n_exp = max(expert_buffer[group_key].keys()) + 1
@@ -2069,7 +2135,7 @@ def convert_model(
                 n_el = 1
                 for d in shape:
                     n_el *= d
-                is_tiny_nd = len(shape) > 2 and n_el < 100_000
+                is_tiny_nd = len(shape) > 2 and n_el < 100_000 and tensor_name not in prune_rows
 
                 if is_norm or is_bias or is_small or is_tiny_nd or is_vision:
                     try:
@@ -2077,6 +2143,8 @@ def convert_model(
                     except TypeError:
                         tensor = _load_bf16_tensor(sf_path, tensor_name, shape)
 
+                    if tensor_name in prune_rows:
+                        tensor = tensor[prune_rows[tensor_name]]
                     if mup_fold is not None and is_bias:
                         tensor = mup_fold.apply(tensor_name, tensor)
                     if norm_shift is not None:
