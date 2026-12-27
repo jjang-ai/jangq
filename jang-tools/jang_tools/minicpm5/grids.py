@@ -101,11 +101,11 @@ class AffineGridBF16:
         # recomputed, so "RTN" in every report below means *exactly* the bundle a
         # plain mx.quantize would have produced. Only the GPTQ sweep uses the
         # float32 `snap()`, where the codes are chosen deliberately anyway.
-        deq = mx.dequantize(qw, s, b, group_size=group_size, bits=bits).astype(mx.float32)
-        mx.eval(deq)
-        self._rtn = np.clip(
-            np.rint((np.asarray(deq) - self.b_exp) / self.s_safe), 0, self.qmax
-        ).astype(np.float32)
+        # Decode with an identity grid. Applying the BF16 scale and bias
+        # first can map adjacent 8-bit codes to the same rounded weight.
+        self._rtn = np.asarray(mx.dequantize(
+            qw, mx.ones(s.shape), mx.zeros(b.shape), group_size=group_size, bits=bits
+        ))
 
     def snap(self, w: np.ndarray, col0: int, col1: int) -> tuple[np.ndarray, np.ndarray]:
         s = self.s_safe[:, col0:col1]
