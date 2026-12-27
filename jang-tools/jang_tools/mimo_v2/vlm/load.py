@@ -18,12 +18,14 @@ import mlx.nn as nn
 
 from .config import ModelConfig
 from .model import Model
+from ..._generation import collect_eos_ids
 
 
 def load_vlm(bundle: str | Path):
     bundle = Path(bundle)
     config = json.loads((bundle / "config.json").read_text())
     model_config = ModelConfig.from_dict(config)
+    model_config.eos_token_id = sorted(collect_eos_ids(model_config, bundle))
     model = Model(model_config)
 
     weights: dict[str, mx.array] = {}
@@ -139,14 +141,7 @@ def generate_vl(
     mx.eval(tok)
 
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
-    eos_ids = set()
-    if tokenizer.eos_token_id is not None:
-        eos_ids.add(int(tokenizer.eos_token_id))
-    extra_eos = getattr(model.config, "eos_token_id", None)
-    if isinstance(extra_eos, int):
-        eos_ids.add(extra_eos)
-    elif isinstance(extra_eos, (list, tuple)):
-        eos_ids.update(int(e) for e in extra_eos)
+    eos_ids = collect_eos_ids(tokenizer) | collect_eos_ids(model.config)
 
     generated = []
     cur = tok

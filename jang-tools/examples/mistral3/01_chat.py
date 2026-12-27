@@ -30,10 +30,12 @@ def main():
     mx.set_memory_limit(200 * 1024**3)
 
     from jang_tools.mistral3.runtime import load
+    from jang_tools._generation import collect_eos_ids
     from transformers import AutoTokenizer
 
     print(f"=== Loading Mistral 3.5 from {bundle.name} ===", flush=True)
     tok = AutoTokenizer.from_pretrained(str(bundle), trust_remote_code=True)
+    eos_ids = collect_eos_ids(tok, bundle)
     t0 = time.time()
     model, cfg, fmt = load(str(bundle))
     print(f"  loaded in {time.time()-t0:.1f}s (format={fmt})\n", flush=True)
@@ -50,8 +52,9 @@ def main():
         logits, caches = model(x, caches=None)
         for _ in range(96):
             nxt = int(mx.argmax(logits[0, -1]).item())
+            if nxt in eos_ids:
+                break
             out.append(nxt)
-            if nxt == tok.eos_token_id: break
             x = mx.array([[nxt]], dtype=mx.uint32)
             logits, caches = model(x, caches=caches)
         dt = time.time() - t1

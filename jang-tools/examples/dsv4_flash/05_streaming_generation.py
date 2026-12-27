@@ -37,7 +37,7 @@ class StreamingThinkSplitter:
         self.reasoning = ""
         self.content = ""
 
-    def feed(self, new_text: str):
+    def feed(self, new_text: str, *, final=False):
         """Returns list of (kind, fragment) for this delta."""
         out = []
         self.pending += new_text
@@ -47,7 +47,7 @@ class StreamingThinkSplitter:
                 idx = self.pending.find(self.OPEN)
                 if idx == -1:
                     # No <think> yet — could be partial. Hold last len(OPEN)-1 chars.
-                    safe = self.pending[:max(0, len(self.pending) - (len(self.OPEN) - 1))]
+                    safe = self.pending if final else self.pending[:1 - len(self.OPEN)]
                     if safe:
                         self.content += safe
                         out.append(("content", safe))
@@ -66,7 +66,7 @@ class StreamingThinkSplitter:
                 idx = self.pending.find(self.CLOSE)
                 if idx == -1:
                     # Hold last len(CLOSE)-1 chars in case of partial
-                    safe = self.pending[:max(0, len(self.pending) - (len(self.CLOSE) - 1))]
+                    safe = self.pending if final else self.pending[:1 - len(self.CLOSE)]
                     if safe:
                         self.reasoning += safe
                         out.append(("reasoning", safe))
@@ -100,6 +100,7 @@ def main():
     from jang_tools.load_jangtq import load_jangtq_model
     from mlx_lm.generate import generate_step
     from mlx_lm.sample_utils import make_sampler
+    from jang_tools._generation import collect_eos_ids, decode_delta
     from jang_tools.dsv4.runtime import _inject_chat_template
 
     print(f"=== Loading DSV4-Flash from {bundle.name} ===", flush=True)
@@ -120,24 +121,26 @@ def main():
     print("=== Streaming ===")
     print(f"USER: {prompt}\n")
     last_kind = None
-    out_ids = []
-    for tid, _ in generate_step(prompt=ids, model=model, max_tokens=512, sampler=sampler):
-        out_ids.append(int(tid))
-        if int(tid) == tok.eos_token_id: break
-        # Decode only the new piece. tok.decode([tid]) drops leading space sometimes;
-        # decode the full ids and diff to be safe (slower but correct).
-        full = tok.decode(out_ids)
-        # Naive: emit one char at a time would be too chatty — emit per-token here.
-        # Compute the new fragment since the last full decode.
-        # (For real servers, use a streaming detokenizer with byte-level.)
-        if not hasattr(main, "_last_full"): main._last_full = ""
-        delta = full[len(main._last_full):]
-        main._last_full = full
-        for kind, frag in splitter.feed(delta):
+
+    def emit(delta, *, final=False):
+        nonlocal last_kind
+        for kind, frag in splitter.feed(delta, final=final):
             if kind != last_kind:
                 print(f"\n[{kind.upper()}] ", end="", flush=True)
                 last_kind = kind
             print(frag, end="", flush=True)
+
+    eos_ids = collect_eos_ids(tok, bundle)
+    out_ids = []
+    sent = 0
+    for tid, _ in generate_step(prompt=ids, model=model, max_tokens=512, sampler=sampler):
+        if int(tid) in eos_ids:
+            break
+        out_ids.append(int(tid))
+        delta = decode_delta(tok, out_ids, sent)
+        sent += len(delta)
+        emit(delta)
+    emit("", final=True)
     print("\n\n=== Final ===")
     print(f"reasoning: {len(splitter.reasoning)} chars")
     print(f"content:   {splitter.content!r}")
