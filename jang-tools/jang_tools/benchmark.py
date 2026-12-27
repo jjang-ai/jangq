@@ -61,8 +61,8 @@ def _extract_answer(response: str, thinking: bool) -> tuple[str | None, bool, st
 
     # 1. Look for explicit answer patterns (highest confidence)
     patterns = [
-        # "answer is B", "option: C". A small letter must end the phrase: "the answer is a prime" is no vote.
-        r"(?:answer|option|correct)\s*(?:is|:)\s*\(?((?-i:[A-D]\b|[a-d](?=[).]|\s*$)))\)?",
+        # "answer is B", "option: c". A small "a" can be an article: "the answer is a prime" is no vote.
+        r"(?:answer|option|correct)\s*(?:is|:)\s*\(?((?-i:[A-Db-d]\b|a(?=\s*(?:[().,;:]|$))))\)?",
         r"\b([A-D])\.\s*$",                                        # ends with "B." on last line
         r"^\s*([A-D])\s*$",                                        # standalone letter on a line
         r"\*\*([A-D])\*\*",                                        # **B** (bold)
