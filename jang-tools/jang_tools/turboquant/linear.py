@@ -20,6 +20,18 @@ from .rotation import generate_random_signs, hadamard_rotate, hadamard_inverse
 from .pipeline import pack_bits, unpack_bits
 
 
+def infer_tq_width(packed_cols: int, bits: int, alignment: int = 32) -> int:
+    """Infer the aligned input width when no explicit width is stored.
+
+    Only the last word can contain padding. If no aligned width fits
+    that word, keep the full row instead of dropping a whole word.
+    """
+    per_word = 32 // bits
+    capacity = packed_cols * per_word
+    padding = capacity % alignment
+    return capacity - padding if padding < per_word else capacity
+
+
 class TurboQuantLinear(nn.Module):
     """Linear layer with MXTQ weight quantization."""
 

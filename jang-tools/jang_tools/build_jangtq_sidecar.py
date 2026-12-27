@@ -41,6 +41,7 @@ from safetensors.numpy import save_file
 # bit-identical to what `load_jangtq.py` computes at runtime.
 from jang_tools.turboquant.rotation import generate_random_signs
 from jang_tools.turboquant.codebook import compute_codebook
+from jang_tools.turboquant.linear import infer_tq_width
 
 
 def _load_weight_map(model_dir: Path) -> dict[str, str] | None:
@@ -83,18 +84,6 @@ def _scan_tq_tensors(
     return out
 
 
-def _infer_in_features(packed_shape: list[int], bits: int) -> int:
-    """`tq_packed` is shape (..., out_features, packed_cols) where
-    packed_cols = ceil(in_features * bits / 32). Recover in_features
-    from packed_cols + bits.
-
-    Each uint32 stores 32/bits codebook indices, so:
-        packed_cols * 32 / bits == in_features  (assuming in_features divisible)
-    """
-    packed_cols = packed_shape[-1]
-    return (packed_cols * 32) // bits
-
-
 def _read_tq_bits(
     model_dir: Path,
     packed_key: str,
@@ -127,11 +116,21 @@ def main() -> None:
     if not model_dir.is_dir():
         sys.exit(f"FATAL: {model_dir} is not a directory")
 
+    config_path = model_dir / "config.json"
+    config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+    text = config.get("text_config") or config
+    dimensions = [text.get(k) for k in ("hidden_size", "intermediate_size",
+                                        "moe_intermediate_size", "shared_expert_intermediate_size")]
     jang_config_path = model_dir / "jang_config.json"
-    if not jang_config_path.exists():
-        sys.exit(f"FATAL: missing {jang_config_path} — not a JANGTQ artifact?")
-    with open(jang_config_path) as fh:
-        jang_cfg = json.load(fh)
+    if jang_config_path.exists():
+        with open(jang_config_path) as fh:
+            jang_cfg = json.load(fh)
+    else:
+        # convert_mxtq stores the same settings inside config.json.
+        jang_cfg = config.get("jang")
+        if not jang_cfg or jang_cfg.get("weight_format") != "mxtq":
+            sys.exit(f"FATAL: missing {jang_config_path} — not a JANGTQ artifact?")
+    widths = jang_cfg.get("tq_in_features", {})
     seed = int(jang_cfg.get("mxtq_seed", 42))
     print(f"  seed: {seed}")
 
@@ -163,7 +162,13 @@ def main() -> None:
         if bits == 0:
             print(f"  WARN: missing .tq_bits for {key}, skipping")
             continue
-        in_feat = _infer_in_features(shape, bits)
+        in_feat = widths.get(key.removesuffix(".tq_packed"))
+        if in_feat is None:
+            # Prefer a declared dimension if it uniquely fits the final word.
+            per_word = 32 // bits
+            matches = {d for d in dimensions if isinstance(d, int)
+                       and (shape[-1] - 1) * per_word < d <= shape[-1] * per_word}
+            in_feat = matches.pop() if len(matches) == 1 else infer_tq_width(shape[-1], bits)
         unique_in_bits.add((in_feat, bits))
         unique_in_seed.add((in_feat, seed))
 
