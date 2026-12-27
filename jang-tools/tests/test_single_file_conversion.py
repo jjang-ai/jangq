@@ -58,6 +58,29 @@ def test_single_file_matches_numbered(tmp_path, converter):
         np.testing.assert_array_equal(actual[name], expected[name])
 
 
+@pytest.mark.parametrize("leftover", [False, True])
+def test_qwen4_segments_read_the_files_that_were_counted(tmp_path, leftover):
+    pytest.importorskip("mlx.core")
+    rng = np.random.default_rng(7)
+    shards = [{"lm_head.weight": rng.standard_normal((128, 64), dtype=np.float32)},
+              {"model.norm.weight": np.ones(64, dtype=np.float32)}]
+    names = [f"model.safetensors-0000{i}-of-00002.safetensors" for i in (1, 2)]
+    if leftover:
+        names = [f"model-0000{i}-of-00002.safetensors" for i in (1, 2)]
+        old = {"model.layers.0.self_attn.q_proj.weight": np.ones((64, 64), dtype=np.float32)}
+        save_file(old, tmp_path / "model-00003-of-00003.safetensors")
+    for name, shard in zip(names, shards):
+        save_file(shard, tmp_path / name)
+    index = {key: name for name, shard in zip(names, shards) for key in shard}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
+    (tmp_path / "config.json").write_text(json.dumps(dict(model_type="qwen4_exp", num_hidden_layers=1, hidden_size=64)))
+    (tmp_path / "bits.json").write_text("{}")
+    out = tmp_path / "out"
+    _run("qwen4_exp.convert_driver", "--model", tmp_path, "--out", out, "--bit-map", tmp_path / "bits.json")
+    saved = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
+    assert {key for key in saved if key.endswith(".weight")} == set(index)
+
+
 def test_kimi_prune_keeps_the_selected_expert(tmp_path):
     pytest.importorskip("torch")
     src, out = tmp_path / "src", tmp_path / "out"
