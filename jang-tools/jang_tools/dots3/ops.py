@@ -115,9 +115,11 @@ def mla_attention(x: mx.array, lw: dict, g: AttnGeom, eps: float,
             keys = mx.concatenate([cache["k"], keys], axis=2)
             v = mx.concatenate([cache["v"], v], axis=2)
         cache["len"] = past + S
-        if g.sliding_window is not None and keys.shape[2] > g.sliding_window:
-            cache["k"] = keys[:, :, -(g.sliding_window - 1):]
-            cache["v"] = v[:, :, -(g.sliding_window - 1):]
+        if g.sliding_window is not None and keys.shape[2] >= g.sliding_window:
+            # The next query itself occupies one position in the window.
+            start = keys.shape[2] - g.sliding_window + 1
+            cache["k"] = keys[:, :, start:]
+            cache["v"] = v[:, :, start:]
         else:
             cache["k"], cache["v"] = keys, v
         # NB: with a trimmed sliding cache the additive mask below is built
