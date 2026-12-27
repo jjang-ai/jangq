@@ -375,8 +375,17 @@ class LagunaForCausalLM(nn.Module):
                 if full_idx is not None:
                     full_mask = create_attention_mask(h, caches[full_idx])
                 if swa_idx is not None:
-                    sliding_mask = create_attention_mask(
-                        h, caches[swa_idx], window_size=self.cfg.sliding_window)
+                    swa = caches[swa_idx]
+                    window = self.cfg.sliding_window
+                    if T > 1 and getattr(swa, "rotated", False):
+                        # A batched ring is put back in time order before appending
+                        # a turn. Its oldest slot is dropped, even mid-rotation.
+                        from mlx_lm.models.base import create_causal_mask
+                        sliding_mask = create_causal_mask(
+                            T, offset=window - 1, window_size=window,
+                            left_padding=swa.left_padding - 1)
+                    else:
+                        sliding_mask = create_attention_mask(h, swa, window_size=window)
             except Exception:
                 causal = mx.triu(mx.full((T, T), -mx.inf, dtype=h.dtype), k=1)
                 full_mask = causal

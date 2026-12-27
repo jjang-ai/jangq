@@ -215,13 +215,14 @@ def test_cached_greedy_matches_no_cache_across_window(prompt_len):
     )
 
 
-def test_unequal_batch_keeps_positions_and_masks_padding_on_decode():
+@pytest.mark.parametrize("sliding_layers", [1, 2])
+def test_unequal_batch_keeps_positions_and_masks_padding_on_decode(sliding_layers):
     from mlx_lm.models.cache import BatchKVCache, BatchRotatingKVCache
 
-    model = _model(_tiny_cfg(["full_attention", "sliding_attention"]))
+    model = _model(_tiny_cfg(["full_attention"] + ["sliding_attention"] * sliding_layers))
     prompts = [list(range(1, 14)), [31, 32, 33, 34]]
     padding = [0, len(prompts[0]) - len(prompts[1])]
-    cache = [BatchKVCache(padding), BatchRotatingKVCache(WINDOW, padding)]
+    cache = [BatchKVCache(padding)] + [BatchRotatingKVCache(WINDOW, padding) for _ in range(sliding_layers)]
     ids = [prompts[0], [0] * padding[1] + prompts[1]]
     mx.eval(model(mx.array(ids), cache=cache))
 
@@ -230,5 +231,6 @@ def test_unequal_batch_keeps_positions_and_masks_padding_on_decode():
         actual = model(mx.array(turns), cache=cache)
         for i, turn in enumerate(turns):
             prompts[i].extend(turn)
-            expected = _logits_last(model, prompts[i])
-            assert mx.allclose(actual[i, -1], expected, atol=1e-5, rtol=1e-5)
+            # A later token can be right even when earlier tokens lost context.
+            expected, _ = model(mx.array([prompts[i]]))
+            assert mx.allclose(actual[i], expected[0, -len(turn):], atol=1e-5, rtol=1e-5)
