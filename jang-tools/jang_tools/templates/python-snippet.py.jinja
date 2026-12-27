@@ -11,7 +11,7 @@ from jang_tools.load_jangtq_vlm import load_jangtq_vlm_model
 from mlx_vlm import generate
 from PIL import Image
 
-model, processor = load_jangtq_vlm_model("{{ model_path }}")
+model, processor = load_jangtq_vlm_model({{ model_path | python_str }})
 {% if is_vl -%}
 image = Image.open("your-image.jpg")
 prompt = "Describe this image."
