@@ -61,6 +61,14 @@ from .format.spec import DEFAULT_BLOCK_SIZE, IMPORTANCE_SUFFIX, ACT_NORMS_SUFFIX
 from .architectures import detect_architecture, get_layer_config, get_skip_tensors
 
 
+def _weight_files(model_path: Path) -> list[Path]:
+    # An old shard can contain a different inverse scale for the same weight.
+    if (model_path / "model.safetensors.index.json").is_file():
+        from .source_shards import source_shards
+        return source_shards(model_path)
+    return sorted(model_path.glob("*.safetensors"))
+
+
 def _fp8_scale_files(weight_files):
     """A shard boundary can fall between a weight and its inverse scale."""
     from safetensors import safe_open
@@ -171,7 +179,7 @@ def calibrate_from_weights(
     skip_patterns = get_skip_tensors(arch_config)
 
     # Load weight tensors from safetensors
-    weight_files = sorted(model_path.glob("*.safetensors"))
+    weight_files = _weight_files(model_path)
     if not weight_files:
         raise FileNotFoundError(f"No safetensors files in {model_path}")
 

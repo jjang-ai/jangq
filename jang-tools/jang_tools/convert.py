@@ -22,7 +22,7 @@ from safetensors import safe_open
 from .format.spec import DEFAULT_BLOCK_SIZE
 from .format.writer import write_jang_v2_model
 from .architectures import detect_architecture, get_layer_config, get_skip_tensors, summarize_architecture
-from .calibrate import calibrate_from_weights, _load_bf16_tensor, _fp8_scale
+from .calibrate import calibrate_from_weights, _load_bf16_tensor, _fp8_scale, _weight_files
 from .allocate import allocate_bits_greedy, allocate_bits_profile, summarize_allocation, JANG_PROFILES
 from .ssm_layout import (
     forced_passthrough_bits as _shared_forced_passthrough_bits,
@@ -924,7 +924,7 @@ def convert_model(
     # Step 3: Load weights and allocate bits
     progress.phase(3, 5, "allocate")
     skip_patterns = get_skip_tensors(arch_config)
-    weight_files = sorted(model_path.glob("*.safetensors"))
+    weight_files = _weight_files(model_path)
 
     # Collect all weight tensor info
     all_tensors_info = []  # (name, shape, n_blocks, sf_path)

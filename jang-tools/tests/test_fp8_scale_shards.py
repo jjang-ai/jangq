@@ -12,7 +12,7 @@ torch = pytest.importorskip("torch")
 from safetensors.torch import save_file
 
 
-def _convert(root, split, dtype, force):
+def _convert(root, split, dtype, force, *, stale=False):
     src, out = root / "src", root / "out"
     src.mkdir(parents=True)
     config = dict(model_type="llama", hidden_size=128, intermediate_size=256,
@@ -28,6 +28,8 @@ def _convert(root, split, dtype, force):
         save_file({key + "_scale_inv": scale}, src / b)
         (src / "model.safetensors.index.json").write_text(json.dumps({
             "weight_map": {key: a, key + "_scale_inv": b}}))
+        if stale:
+            save_file({key + "_scale_inv": scale.flip(0)}, src / "model-00003-of-00003.safetensors")
     else:
         save_file({key: w, key + "_scale_inv": scale}, src / "model.safetensors")
     importance = calibrate_from_weights(src, output_path=root / "stats.safetensors")
@@ -44,3 +46,13 @@ def test_split_scale(tmp_path, dtype, force):
         assert result.keys() == reference.keys() and result
         for k in reference:
             np.testing.assert_array_equal(result[k], reference[k], err_msg=k)
+
+
+@pytest.mark.parametrize("result", ["weights", "importance"])
+def test_unindexed_shard_cannot_replace_fp8_scale(tmp_path, result):
+    clean = _convert(tmp_path / "clean", True, torch.float32, None)
+    stale = _convert(tmp_path / "stale", True, torch.float32, None, stale=True)
+    i = 0 if result == "weights" else 1
+    assert stale[i].keys() == clean[i].keys() and clean[i]
+    for k in clean[i]:
+        np.testing.assert_array_equal(stale[i][k], clean[i][k], err_msg=k)
