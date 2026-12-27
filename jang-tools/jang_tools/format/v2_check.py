@@ -78,16 +78,21 @@ def _check_classic_files(path: Path, jang: dict) -> None:
     tokenizer = path / "tokenizer.json"
     # MLX parses tokenizer.json if present, even with a fallback vocabulary.
     data = read_json_object(tokenizer, purpose="tokenizer") if tokenizer.exists() else None
-    # Model-specific tokenizers can work without this file.
-    if tc.get("tokenizer_class") not in ("PreTrainedTokenizerFast", "TokenizersBackend"):
+    # A model-specific tokenizer (including a byte tokenizer) can be
+    # declared in config.json alone. An absent class is no such declaration.
+    model_config = read_json_object(path / "config.json", purpose="model config")
+    cls = tc.get("tokenizer_class") or model_config.get("tokenizer_class")
+    if cls and cls not in ("PreTrainedTokenizerFast", "TokenizersBackend"):
         return
     if tc.get("auto_map") or tc.get("tokenizer_file") or any(
-        next(path.glob(pattern), None) for pattern in ("*.model", "*.tiktoken", "vocab.*")
+        file.is_file() for pattern in ("*.model", "tokenizer.model.*", "*.tiktoken",
+                                       "tekken.json", "vocab.*", "*.spm")
+        for file in path.glob(pattern)
     ):
         return
     if data is None:
         raise ValueError("Missing tokenizer.json and no alternative vocabulary found")
-    if not data.get("model"):
+    if cls and not data.get("model"):
         raise ValueError("Missing tokenizer model in tokenizer.json")
 
 

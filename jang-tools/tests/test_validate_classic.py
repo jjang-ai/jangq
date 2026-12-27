@@ -72,3 +72,43 @@ def test_validate_agrees_with_loader(converted, tmp_path, case):
         with pytest.raises(SystemExit) as exc:
             cmd_validate(args)
         assert exc.value.code == 1
+
+
+@pytest.mark.parametrize("source", ["none", "json", "sentencepiece", "bytes", "vocab"])
+def test_text_without_tokenizer_config(converted, tmp_path, source, capsys):
+    import mlx.core as mx
+    from jang_tools.loader import load_jang_model
+
+    pack = copytree(converted, tmp_path / "model")
+    (pack / "tokenizer_config.json").unlink()
+    if source != "json":
+        (pack / "tokenizer.json").unlink()
+    if source == "sentencepiece":
+        from io import BytesIO
+        sp = pytest.importorskip("sentencepiece")
+        vocab = BytesIO()
+        sp.SentencePieceTrainer.train(
+            sentence_iterator=iter(["abc def", "ghi jkl mno", "pqr stu", "abc abc def"]),
+            model_writer=vocab, model_type="bpe", vocab_size=32, num_threads=1,
+        )
+        (pack / "tokenizer.model").write_bytes(vocab.getvalue())
+    elif source in ("bytes", "vocab"):
+        path = pack / "config.json"
+        cfg = json.loads(path.read_text())
+        cfg["tokenizer_class"] = "ByT5Tokenizer" if source == "bytes" else "BertTokenizer"
+        path.write_text(json.dumps(cfg))
+        if source == "vocab":
+            (pack / "vocab.txt").write_text("[UNK]\n[CLS]\n[SEP]\n[PAD]\n[MASK]\nabc\n")
+
+    args = SimpleNamespace(model=str(pack))
+    if source == "none":
+        with pytest.raises((ValueError, OSError)):
+            load_jang_model(pack)
+        with pytest.raises(SystemExit) as exc:
+            cmd_validate(args)
+        assert exc.value.code == 1 and "tokenizer" in capsys.readouterr().out
+    else:
+        model, tokenizer = load_jang_model(pack)
+        tokens = tokenizer.encode("abc")
+        assert tokens and np.isfinite(np.array(model(mx.array([tokens])))).all()
+        cmd_validate(args)
