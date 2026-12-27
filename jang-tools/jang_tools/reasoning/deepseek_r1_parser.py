@@ -200,7 +200,9 @@ class DeepSeekR1ReasoningParser(BaseThinkingReasoningParser):
         if result is not None:
             start_in_prev = self.start_token in previous_text
             start_in_delta = self.start_token in delta_text
-            unquoted_end_delta = _first_unquoted(delta_text, self.end_token)
+            unquoted_end_delta = _first_unquoted(current_text, self.end_token, len(previous_text))
+            if unquoted_end_delta >= 0:
+                unquoted_end_delta -= len(previous_text)
 
             if (
                 not start_in_prev
