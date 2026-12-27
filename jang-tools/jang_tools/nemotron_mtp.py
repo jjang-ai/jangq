@@ -16,10 +16,8 @@ module loads them separately from the bundle and attaches them to a loaded model
 
 Cache restoration requirements:
   * KV cache (6 attention layers) is position-addressable -> rewind `offset`.
-  * Mamba `ArraysCache` (23 layers) is overwritten IN PLACE and CANNOT be
-    trimmed -> must be snapshotted before the verify forward and restored on
-    rejection. Snapshots are deep-copied AND materialized, because an MLX array
-    is a lazy graph node and a bare reference would be mutated by the next update.
+  * Mamba state cannot be trimmed. Snapshot its containers before verification
+    and restore them on rejection.
   * The MTP head's own KV cache must stay in lockstep with the backbone.
 """
 from __future__ import annotations
@@ -31,6 +29,7 @@ from typing import Any, Optional
 
 import mlx.core as mx
 import mlx.nn as nn
+from mlx.utils import tree_map
 from mlx_lm.models.cache import ArraysCache, KVCache
 from mlx_lm.models.nemotron_h import NemotronHBlock
 
@@ -146,27 +145,12 @@ def cache_slots(model):
 
 
 def snapshot_ssm(cache, ssm_slots):
-    """Snapshot the 23 Mamba states. **Shallow list copy — no data copy.**
+    """Copy cache containers, sharing the immutable array values.
 
-    Safe because of two facts about the mlx_lm Python path, both verified:
-
-      1. `ArraysCache.state` is a plain Python list, and the Mamba mixer updates
-         it by REBINDING slots (`cache[0] = ...`, `cache[1] = ...` in
-         nemotron_h.py) — never by mutating an array in place.
-      2. MLX arrays are immutable values, so the array objects we retain cannot
-         be changed underneath us.
-
-    So retaining the old list is a valid point-in-time snapshot at zero cost.
-    Measured: a deep copy (`a * 1` + `mx.eval`) of the 47 MB of SSM state cost
-    3.89 ms per step — ~48 % of a full single-token forward (8.15 ms) — which
-    on its own made D2 speculative decoding a net LOSS on this model.
-
-    NOTE: the Swift runtime genuinely does need the deep copy
-    (`MambaCache.recordPrefixCommitState` does `$0 * 1` + `MLX.eval`) because
-    that cache exposes a mutable buffer. Do not port this shortcut there
-    without re-verifying the same two properties hold.
+    ArraysCache.state can be a list or a tuple containing the mutable list
+    of convolution and SSM states. Verification replaces entries in that list.
     """
-    return [list(cache[i].state) for i in ssm_slots]
+    return [tree_map(lambda x: x, cache[i].state) for i in ssm_slots]
 
 
 def restore_ssm(cache, ssm_slots, snap):
