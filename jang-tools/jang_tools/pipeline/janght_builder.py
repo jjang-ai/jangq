@@ -323,12 +323,14 @@ def _check_zero_run(name: str, t: torch.Tensor, *, ling_draft: bool = False) -> 
             continue
         begin = start + at
         end = begin + block
+        step = 256  # most runs end soon, so look further only while there are zeros
         while end < len(data):
-            rest = np.flatnonzero(data[end:end + (1 << 20)])
-            if len(rest):
-                end += int(rest[0])
+            rest = data[end:end + step] != 0
+            if rest.any():
+                end += int(rest.argmax())
                 break
-            end = min(end + (1 << 20), len(data))
+            end = min(end + step, len(data))
+            step = min(2 * step, 1 << 20)
         # Whole rows of zeros are normal, such as the words a tokenizer does not use. A hole begins or ends inside a row.
         if t.ndim > 1:
             row = t.shape[-1] * t.element_size()  # also in stacked experts [E, N, K]
