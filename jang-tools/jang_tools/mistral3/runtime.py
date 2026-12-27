@@ -41,6 +41,9 @@ def detect_format(src: str) -> str:
     qc = cfg.get("quantization_config") or {}
     if qc.get("quant_method") == "fp8":
         return "fp8"
+    quant = cfg.get("quantization")
+    if isinstance(quant, dict) and quant.get("bits") and quant.get("group_size"):
+        return "jang"
     return "bf16"
 
 
