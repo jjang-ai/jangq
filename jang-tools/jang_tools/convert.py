@@ -19,6 +19,7 @@ import numpy as np
 from tqdm import tqdm
 from safetensors import safe_open
 
+from .expert_config import set_pruned_expert_count
 from .format.spec import DEFAULT_BLOCK_SIZE
 from .format.writer import write_jang_v2_model
 from .architectures import detect_architecture, get_layer_config, get_skip_tensors, summarize_architecture
@@ -2160,8 +2161,7 @@ def convert_model(
             if model_config.get(token_key) is None and text_config_for_tokens.get(token_key) is not None:
                 model_config[token_key] = text_config_for_tokens[token_key]
     if expert_prune_keep is not None:
-        text_config = model_config.setdefault("text_config", {})
-        text_config["num_experts"] = expert_prune_keep
+        set_pruned_expert_count(model_config, expert_prune_keep)
         model_config["jang_expert_pruning"] = {
             "source_num_experts": original_num_experts,
             "num_experts": expert_prune_keep,

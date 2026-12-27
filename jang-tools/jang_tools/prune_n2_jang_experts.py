@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from jang_tools.expert_config import set_pruned_expert_count
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
@@ -67,10 +68,7 @@ def _copy_sidecars(
 
     config_path = dst / "config.json"
     config = _load_json(config_path)
-    text_config = config.setdefault("text_config", {})
-    text_config["num_experts"] = keep_experts
-    if "n_routed_experts" in text_config:
-        text_config["n_routed_experts"] = keep_experts
+    set_pruned_expert_count(config, keep_experts)
     config["jang_expert_pruning"] = {
         "source_num_experts": original_experts,
         "num_experts": keep_experts,
