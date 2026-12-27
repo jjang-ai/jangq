@@ -27,20 +27,10 @@ AFFINE1_STORAGE_BITS = 1
 SUPPORTED_AFFINE_GROUP_SIZES = frozenset({32, 64, 128})
 
 
-# Smallest magnitude float16 can hold. The float32 scale guards elsewhere in
-# this file are 1e-8 / 1e-7, but the scale is STORED as float16 — and float32
-# 1e-8 and 2e-8 both cast to float16 0.0 (the smallest subnormal is 5.96e-8).
-# A stored scale of exactly zero then divides by zero when the codes are
-# re-derived, producing inf/nan codes for that group. Guarding the float32
-# value is not enough; the guard has to survive the cast.
-#
-# The replacement value is the smallest NORMAL float16 rather than the smallest
-# subnormal, so no downstream arithmetic lands in the subnormal range. A group
-# whose true scale is below this is flat to well under one quantization step,
-# so every code becomes 0 and the group reconstructs to its bias — which is the
-# correct answer for a near-constant group, and is what the divide-by-zero was
-# destroying.
-_FP16_TINY = np.float32(np.finfo(np.float16).smallest_normal)
+# Keep representable subnormal scales. Native affine codes are already
+# fixed when the scale is stored, so raising it changes every nonzero code's
+# contribution. The imatrix fit still needs a nonzero divisor after the cast.
+_FP16_TINY = np.float32(np.finfo(np.float16).smallest_subnormal)
 
 
 def _to_f16_nonzero(scale: np.ndarray) -> np.ndarray:

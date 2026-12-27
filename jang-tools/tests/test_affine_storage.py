@@ -8,6 +8,7 @@ from jang_tools.affine import (
     expand_packed_1bit_to_2bit_mlx,
     prepare_affine1_runtime_config,
     quantize_discrete_affine,
+    quantize_imatrix_affine_numpy,
     quantize_native_affine_numpy,
 )
 from jang_tools.pack import pack_bits, unpack_bits
@@ -143,6 +144,41 @@ def test_cpu_native_affine_matches_mlx_exactly():
         assert 0 < rel_l1 < 0.1
     finally:
         mx.set_default_device(prev)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 8])
+@pytest.mark.parametrize("group_size", [32, 64, 128])
+def test_native_affine_keeps_small_scales(bits, group_size):
+    mx = pytest.importorskip("mlx.core")
+    rng = np.random.default_rng(7)
+    # Mix ordinary groups with narrower ones in the same projection.
+    widths = np.array([0.02, 0.0002, 0.001, 0.00002])
+    source = rng.standard_normal((7, 4, group_size)) * widths[:, None]
+    source = source.reshape(7, -1).astype(np.float16)
+    packed, scales, biases, _ = quantize_native_affine_numpy(
+        source, bits=bits, group_size=group_size, chunk_rows=3
+    )
+    with mx.stream(mx.cpu):
+        ref = mx.quantize(mx.array(source), group_size=group_size, bits=bits)
+        got = mx.dequantize(
+            mx.array(packed), mx.array(scales), mx.array(biases),
+            group_size=group_size, bits=bits,
+        )
+        expected = mx.dequantize(*ref, group_size=group_size, bits=bits)
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(expected))
+        np.testing.assert_array_equal(scales, np.asarray(ref[1]))
+
+
+def test_imatrix_keeps_small_steps_and_avoids_zero_scales():
+    step = np.float32(2**-16)
+    ramp = (np.arange(64, dtype=np.float32) - 32) * step
+    source = np.stack([ramp, -ramp, np.zeros_like(ramp)])
+    packed, scales, biases, _ = quantize_imatrix_affine_numpy(
+        source, np.ones(64), bits=6, group_size=64
+    )
+    assert np.all(scales != 0)
+    restored = dequantize_affine_numpy(packed, scales, biases, bits=6, group_size=64)
+    np.testing.assert_array_equal(restored, source)
 
 
 def test_runtime_config_rewrites_only_affine_one_modules():
