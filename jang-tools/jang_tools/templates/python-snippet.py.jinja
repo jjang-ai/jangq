@@ -2,7 +2,7 @@
 # Inspection only. Generation requires a runtime that supports this format.
 from jang_tools.format.v2_check import check_v2_bundle
 
-summary, problems = check_v2_bundle({{ model_path | tojson }})
+summary, problems = check_v2_bundle({{ model_path | python_str }})
 if problems:
     raise ValueError(problems)
 print(summary)
@@ -26,12 +26,12 @@ print(response)
 {% if unified -%}
 from mlx_lm import load, generate
 
-model, tokenizer = load({{ model_path | tojson }})
+model, tokenizer = load({{ model_path | python_str }})
 {% else -%}
 from jang_tools.loader import load_jang_model
 from mlx_lm import generate
 
-model, tokenizer = load_jang_model({{ model_path | tojson }})
+model, tokenizer = load_jang_model({{ model_path | python_str }})
 {% endif -%}
 {% if has_chat_template -%}
 messages = [

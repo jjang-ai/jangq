@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 import pytest
 
+from jang_tools.examples import render_snippet
 from jang_tools.modelcard import generate_card
 
 
@@ -289,3 +290,19 @@ def test_card_uses_unified_writer_format(tmp_path, model_type, mode):
         assert "from mlx_lm import load" in snippet
     else:
         assert "check_v2_bundle" in snippet and "inspection only" in card.lower()
+
+
+def test_example_keeps_unusual_folder_names(tmp_path):
+    import ast
+    from jang_tools.format.writer import write_jang_v2_model
+    import numpy as np
+
+    out = tmp_path / "it's a \"🦙\" é"
+    write_jang_v2_model(
+        output_dir=out, tensors={"norm.weight": np.ones(32, np.float16)},
+        model_config={"model_type": "llama"},
+        jang_config={"source_model": {"name": "small-model"}, "quantization": {"profile": "JANG_4M"}},
+    )
+    code = render_snippet(out, "python")
+    names = [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant)]
+    assert str(out) in names

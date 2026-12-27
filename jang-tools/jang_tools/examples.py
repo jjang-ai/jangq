@@ -24,12 +24,14 @@ _TEMPLATE_MAP = {
 
 
 def _env() -> Environment:
-    return Environment(
+    env = Environment(
         loader=PackageLoader("jang_tools"),
         autoescape=select_autoescape(default=False),
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    env.filters["python_str"] = repr  # JSON escapes such as an emoji's are not Python's
+    return env
 
 
 # M93 (iter 29): model_types that are DEFINITIONALLY text-only. Rule 11 of
