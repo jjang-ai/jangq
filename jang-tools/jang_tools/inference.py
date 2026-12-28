@@ -1,6 +1,6 @@
 """Load a converted JANG/JANGTQ model and generate text.
 
-Dispatches between dense/MoE (via jang_tools.loader) and VL/video (via load_jangtq_vlm).
+Dispatches between classic JANG, JANGTQ text and VL/video loaders.
 Outputs either plain text or JSON with timing info.
 """
 from __future__ import annotations
@@ -29,7 +29,27 @@ def _resolve_resource_mb() -> float:
 
 
 def _load_llm(model_dir: Path):
-    """Load a dense/MoE LLM via jang_tools.loader. Returns (model, tokenizer)."""
+    """Choose the text loader from the saved weight format."""
+    from contextlib import redirect_stdout
+    from jang_tools._json_utils import read_json_object
+
+    path = model_dir / "jang_config.json"
+    meta = read_json_object(path, purpose="JANG config") if path.is_file() else {}
+    fmt = meta.get("format")
+    # Some converters put the weight marker only in config.json. An
+    # explicit classic format takes precedence over leftover source keys.
+    if not fmt and not meta.get("weight_format"):
+        path = model_dir / "config.json"
+        if path.is_file():
+            meta = {**read_json_object(path, purpose="model config"), **meta}
+    weights = meta.get("weight_format")
+    is_tq = weights == "mxtq" or (not weights and meta.get("mxtq_bits"))
+    if fmt == "jangtq" or (not fmt and is_tq):
+        from jang_tools.load_jangtq import load_jangtq_model
+        # Loader progress must not become part of the answer or --json.
+        with redirect_stdout(sys.stderr):
+            return load_jangtq_model(str(model_dir))
+
     from jang_tools.loader import load_jang_model
     return load_jang_model(str(model_dir))
 
