@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
@@ -113,6 +115,7 @@ def _build_tiny_hy41_nvfp4(root: Path) -> tuple[Path, dict[str, torch.Tensor]]:
         "model.layers.1.mlp.shared_experts.up_proj.weight": torch.randn(64, 128, generator=g, dtype=torch.bfloat16),
         "model.layers.1.mlp.shared_experts.down_proj.weight": torch.randn(128, 64, generator=g, dtype=torch.bfloat16),
         # DFly2 inline
+        "model.dfly_layers.0.input_layernorm.weight": torch.ones(128, dtype=torch.bfloat16),
         "model.dfly_layers.mtp_fusion.eh_proj.weight": torch.randn(128, 256, generator=g, dtype=torch.bfloat16),
         "model.dfly_layers.0.self_attn.o_proj.weight": torch.randn(128, 128, generator=g, dtype=torch.bfloat16),
         "model.dfly_layers.0.mlp.gate_proj.weight": torch.randn(256, 128, generator=g, dtype=torch.bfloat16),
@@ -213,3 +216,43 @@ def test_hy41_nvfp4_detect_plan_and_convert_affine_and_jangh(tmp_path: Path):
     assert "model.layers.1.mlp.experts.down_proj.tq2_packed" in wm_jh
     v2_jh_ok, v2_jh_errs = check_v2_bundle(out_jh)
     assert v2_jh_ok, v2_jh_errs
+
+
+@pytest.mark.parametrize("mode", ["strip", "q4", "q8", "preserve", None])
+def test_affine_inline_dfly_mode(tmp_path, monkeypatch, mode):
+    from jang_tools import __main__ as cli
+
+    src, _ = _build_tiny_hy41_nvfp4(tmp_path / "src")
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", [
+        "jang", "affine", str(src), "-o", str(out), "--device", "cpu",
+        "--gate-up-spec", "affine:4", "--down-spec", "affine:4",
+        *(["--dfly-mode", mode] if mode else []),
+    ])
+    cli.main()
+    wm = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
+    quant = json.loads((out / "config.json").read_text())["quantization"]
+    assert "model.layers.1.mlp.experts.gate_up_proj.weight" in wm
+    prefix = "model.dfly_layers."
+    if mode == "strip":
+        assert not any(k.startswith(prefix) for k in wm)
+        assert not any(k.startswith(prefix) for k in quant)
+        assert not detect_family(out, tensor_names=list(wm)).has_dfly2
+        return
+
+    assert prefix + "0.input_layernorm.weight" in wm
+    assert prefix + "mtp_fusion.eh_proj.weight" in wm
+    for name in ("0.mlp.gate_proj", "0.self_attn.o_proj"):
+        base = prefix + name
+        key = base + ".weight"
+        with safe_open(out / wm[key], framework="pt") as f:
+            weight = f.get_tensor(key)
+        if mode == "preserve":
+            assert base not in quant
+            with safe_open(src / "model-00001-of-00001.safetensors", framework="pt") as f:
+                assert torch.equal(weight, f.get_tensor(key))
+        else:
+            bits = int(mode[1:]) if mode else 8  # default for an embedded draft
+            assert quant[base]["bits"] == bits
+            assert weight.shape[1] * 32 == 128 * bits
+            assert base + ".scales" in wm and base + ".biases" in wm

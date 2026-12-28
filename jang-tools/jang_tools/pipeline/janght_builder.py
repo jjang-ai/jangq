@@ -701,6 +701,7 @@ def plan_model_janght(
     overrides = dict(component_overrides or {})
     vision_mode = str(overrides.get("vision_mode") or "auto").strip().lower()
     mtp_mode = str(overrides.get("mtp_mode") or "preserve").strip().lower()
+    dfly_mode_plan = str(overrides.get("dfly_mode") or "auto").strip().lower()
     ple_mode = str(overrides.get("ple_mode") or "auto").strip().lower()
     gate_up_override = parse_component_spec(overrides.get("gate_up_spec"))
     gate_override = parse_component_spec(overrides.get("gate_spec"))
@@ -756,8 +757,13 @@ def plan_model_janght(
 
         # Native MTP / DSpark drafter tensors are excluded from whole-model bpw
         if role == "drafter":
+            dfly = "dfly_layers." in name
+            if dfly and dfly_mode_plan == "strip":
+                # Include protected norms and fusion weights in the skip plan.
+                drafter_tensors.append(name)
+                continue
             excluded_drafter_params += n_elems
-            if _is_force_keep_tensor(name, shape, dtype, family, nfmt):
+            if (dfly and dfly_mode_plan == "preserve") or _is_force_keep_tensor(name, shape, dtype, family, nfmt):
                 excluded_drafter_bytes += n_elems * 2
                 keep_tensors.append(name)
             else:
@@ -881,7 +887,6 @@ def plan_model_janght(
                 "group_size": family.ple_quant_group_size,
                 "isolated_ple": True,
             }
-    dfly_mode_plan = str(overrides.get("dfly_mode") or "auto").strip().lower()
     for tname in drafter_tensors:
         if mtp_mode == "strip" and (tname.startswith("mtp.") or ".mtp." in tname):
             tensor_specs[tname] = {"mode": "skip", "drafter": True}
@@ -2651,6 +2656,12 @@ def convert_model_janght(
     cfg.pop("quantization_config", None)
     if isinstance(cfg.get("text_config"), dict):
         cfg["text_config"].pop("quantization_config", None)
+    if _dfly_mode_norm == "strip" and not any("dfly_layers." in k for k in weight_map):
+        # detect_family also recognizes a draft from either level of the config.
+        for section in (cfg, cfg.get("text_config")):
+            if isinstance(section, dict):
+                section.pop("dfly_config", None)
+                section.pop("dfly_num_hidden_layers", None)
     affine_entries = [v for v in quant_block.values() if "group_size" in v and "bits" in v]
     modal_g = Counter(v["group_size"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 64
     modal_b = Counter(v["bits"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 4
