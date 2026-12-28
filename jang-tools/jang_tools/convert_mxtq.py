@@ -120,7 +120,7 @@ for tensor_name, shape, sf_path in tqdm(all_tensors, desc="  Processing"):
         except Exception:
             scale = None
         try:
-            tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale)
+            tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale, config)
         except Exception:
             try:
                 tensor = f.get_tensor(tensor_name)

@@ -187,7 +187,7 @@ def main(src=None, out=None, awq_scales_file=None):
             except Exception:
                 fp8_scale = None
             try:
-                tensor = load_fp8_tensor(sf_path, tensor_name, shape, fp8_scale)
+                tensor = load_fp8_tensor(sf_path, tensor_name, shape, fp8_scale, config)
             except Exception:
                 try:
                     tensor = f.get_tensor(tensor_name)
