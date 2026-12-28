@@ -388,6 +388,11 @@ def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]],
             s_info["is_scale_sibling"] = True
             if gsk is not None:
                 meta[gsk]["is_scale_sibling"] = True
+            # ModelOpt stores a multiplier instead of the reciprocal weight_global_scale.
+            scale2 = k.rsplit(".", 1)[0] + ".weight_scale_2"
+            if gsk is None and scale2 in meta:
+                info["scale2_key"] = scale2
+                meta[scale2]["is_scale_sibling"] = True
             if isk is not None:
                 meta[isk]["is_scale_sibling"] = True
         elif dt in ("U8", "I8") and len(s_shp) == len(shp) and s_shp[:-1] == shp[:-1] and s_shp[-1] * 16 == shp[-1]:
@@ -413,6 +418,16 @@ def _e8m0_to_f32_torch(scale_t: torch.Tensor) -> torch.Tensor:
     """Exact IEEE-754 power-of-two decode of OCP E8M0 scales (``float8_e8m0fnu`` or ``uint8``)."""
     u8 = scale_t.view(torch.uint8).to(torch.int32)
     return torch.where(u8 == 0, torch.zeros_like(u8, dtype=torch.float32), (u8 << 23).view(torch.float32))
+
+
+def _apply_nvfp4_scale_2(scale_t: torch.Tensor, scale2_t: torch.Tensor) -> torch.Tensor:
+    """Multiply FP8 E4M3 block scales by ModelOpt's scalar or per-expert ``weight_scale_2``."""
+    if scale_t.dtype == torch.uint8:
+        scale_t = scale_t.view(torch.float8_e4m3fn)
+    scale2 = scale2_t.float()
+    while scale2.ndim < scale_t.ndim:
+        scale2 = scale2.unsqueeze(-1)
+    return scale_t.float() * scale2
 
 
 @torch.no_grad()
@@ -1660,6 +1675,8 @@ def _build_dspark_jangt_sidecar(
                 out_sk = k[: -len(".weight")] + mxfp8_scale_suffix
                 scale_t = _per_row_mxfp8_scales(scale_t, int(info["shape"][0]))
             out_tensors[out_sk] = scale_t.detach().cpu().contiguous()
+            if "scale2_key" in info:
+                out_tensors[info["scale2_key"]] = load_raw_fn(info["scale2_key"])
             if info.get("native_format") in ("mxfp8", "fp8_block"):
                 base = k[: -len(".weight")] if k.endswith(".weight") else k
                 quant_entries[base] = {"mode": "mxfp8"}
@@ -1938,6 +1955,8 @@ def convert_model_janght(
             sk = info.get("scale_key")
             gsk = info.get("global_scale_key")
             scale_t = _load_raw(sk) if sk else None
+            if "scale2_key" in info:
+                scale_t = _apply_nvfp4_scale_2(scale_t, _load_raw(info["scale2_key"]))
             gscale_t = _load_raw(gsk) if gsk else None
             return _dequant_native_fp_tensor(raw_t, scale_t, nfmt, global_scale_t=gscale_t)
         return raw_t
