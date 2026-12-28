@@ -1917,16 +1917,18 @@ def convert_model_janght(
     _check_plan_covers_model(meta, tensor_specs, family)
 
     affine_dtype = getattr(torch, family.affine_scale_dtype)
-    shard_handles: dict[str, Any] = {}
+    shard_handles: dict[Path, Any] = {}
 
-    def _load_raw(key: str) -> torch.Tensor:
-        sf_name = wm[key]
-        if sf_name not in shard_handles:
+    def _read_tensor(path: Path, key: str) -> torch.Tensor:
+        if path not in shard_handles:
             if len(shard_handles) >= 2:
                 old_k = next(iter(shard_handles))
                 shard_handles.pop(old_k)
-            shard_handles[sf_name] = safe_open(str(mdir / sf_name), framework="pt", device="cpu")
-        t = shard_handles[sf_name].get_tensor(key)
+            shard_handles[path] = safe_open(str(path), framework="pt", device="cpu")
+        return shard_handles[path].get_tensor(key)
+
+    def _load_raw(key: str) -> torch.Tensor:
+        t = _read_tensor(mdir / wm[key], key)
         _check_zero_run(key, t, ling_draft=family.family == "ling3" and key.startswith("dspark."))
         return t
 
@@ -2142,8 +2144,9 @@ def convert_model_janght(
         else:
             resident_keys.append(k)
 
-    # External DSpark files are copied directly, bypassing _load_raw. Check
-    # before any shards are written, and only if this draft will be used.
+    # Check an external draft before writing any shards, only if it will be used.
+    dspark_meta = meta
+    draft_map = None
     _dspark_mode_norm = (dspark_mode or "preserve").strip().lower()
     if copy_sidecars and not dspark_keys and _dspark_mode_norm != "strip":
         draft = Path(dspark_path).expanduser() if dspark_path else mdir / "dspark"
@@ -2156,6 +2159,14 @@ def convert_model_janght(
                 for key in sf.keys():
                     if key.endswith(".weight"):
                         _check_zero_run(key, sf.get_tensor(key), ling_draft=family.family == "ling3")
+        if _dspark_mode_norm == "jangt" and draft_keys:
+            _check_output_dir(draft, odir / "dspark")
+            dspark_meta, draft_map = read_checkpoint_headers(draft)
+            dspark_keys = sorted(k for k, info in dspark_meta.items() if not info["is_scale_sibling"])
+            experts = [k for k in dspark_keys if _EXPERT_UNSTACKED_RE.match(k)]
+            if not experts or any(dspark_meta[k]["logical_shape"][-1] % 128 for k in experts):
+                raise ValueError("--dspark-mode jangt needs separate draft expert weights with widths divisible by 128")
+
         index = draft / "model.safetensors.index.json"
         if index.is_file():
             for key, shard in json.loads(index.read_text())["weight_map"].items():
@@ -2533,10 +2544,15 @@ def convert_model_janght(
     # Build separate DSpark JANGT+MXFP8 sidecar if present on DeepSeek-V4.1 (unless stripped)
     dspark_report: Optional[dict[str, Any]] = None
     if dspark_keys and _dspark_mode_norm != "strip":
+        def _load_dspark(key: str) -> torch.Tensor:
+            if draft_map is None:
+                return _load_raw(key)
+            return _read_tensor(draft / draft_map[key], key)
+
         dspark_report = _build_dspark_jangt_sidecar(
             dspark_keys=dspark_keys,
-            meta=meta,
-            load_raw_fn=_load_raw,
+            meta=dspark_meta,
+            load_raw_fn=_load_dspark,
             odir=odir,
             dspark_kbits=dspark_kbits,
             page_align=page_align,
@@ -2655,6 +2671,9 @@ def convert_model_janght(
     modal_g = Counter(v["group_size"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 64
     modal_b = Counter(v["bits"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 4
     q_cfg: dict[str, Any] = {"group_size": modal_g, "bits": modal_b}
+    if draft_map is not None and dspark_report is not None:
+        # The draft loader reads its module formats from the root config.
+        q_cfg.update(dspark_report["quantization"])
     q_cfg.update(dict(sorted(quant_block.items())))
     cfg["quantization"] = q_cfg
 
