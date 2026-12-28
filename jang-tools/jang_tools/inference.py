@@ -145,27 +145,22 @@ def _generate_text(
     causing infinite loops / garbage output. M121 adds the enable_thinking
     passthrough for reasoning-model smoke tests.
     """
-    from mlx_lm import generate
+    from mlx_lm import stream_generate
     templated = _apply_chat_template_if_any(tokenizer, prompt, enable_thinking=enable_thinking)
     sampler = _make_sampler(temperature)
 
     t0 = time.time()
-    kwargs: dict[str, Any] = {"prompt": templated, "max_tokens": max_tokens, "verbose": False}
+    kwargs: dict[str, Any] = {"prompt": templated, "max_tokens": max_tokens}
     if sampler is not None:
         kwargs["sampler"] = sampler
-    try:
-        text = generate(model, tokenizer, **kwargs)
-    except TypeError:
-        # Older mlx-lm may not accept verbose OR sampler kwarg; retry without.
-        kwargs.pop("verbose", None)
-        kwargs.pop("sampler", None)
-        text = generate(model, tokenizer, **kwargs)
+    # A decoded reply can tokenize differently, and the stop token has no text.
+    parts = []
+    n_toks = 0
+    for response in stream_generate(model, tokenizer, **kwargs):
+        parts.append(response.text)
+        n_toks = response.generation_tokens
+    text = "".join(parts)
     elapsed = time.time() - t0
-    # Count tokens in response for tok/s
-    try:
-        n_toks = len(tokenizer.encode(text)) if hasattr(tokenizer, "encode") else len(text.split())
-    except Exception:
-        n_toks = len(text.split())
     tok_s = n_toks / elapsed if elapsed > 0 else 0.0
     return {"text": text, "elapsed_s": elapsed, "tokens": n_toks, "tokens_per_sec": tok_s}
 
@@ -235,11 +230,12 @@ def _generate_vl(
     if video_path:
         # video path support varies by mlx-vlm version — pass through
         kwargs["video"] = video_path
-    text = generate(**kwargs)
-    if hasattr(text, "text"):  # GenerateResponse object
-        text = text.text
+    response = generate(**kwargs)
+    text = getattr(response, "text", response)
     elapsed = time.time() - t0
-    n_toks = len(str(text).split())
+    n_toks = getattr(response, "generation_tokens", None)
+    if n_toks is None:  # Older mlx_vlm returns just the text.
+        n_toks = len(str(text).split())
     return {"text": str(text), "elapsed_s": elapsed, "tokens": n_toks, "tokens_per_sec": n_toks / max(elapsed, 1e-6)}
 
 

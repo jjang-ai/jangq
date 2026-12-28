@@ -41,6 +41,44 @@ def test_cli_json_error_on_load_failure(tmp_path):
     assert data["model"] == str(d)
 
 
+def test_inference_json_counts_generated_tokens(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    from jang_tools import __main__, inference
+
+    # Two generated tokens can merge into one when the reply is encoded again.
+    tokenizer = SimpleNamespace(encode=lambda text: [7])
+    monkeypatch.setattr(inference, "_load_llm", lambda path: (object(), tokenizer))
+
+    def stream(model, tokenizer, prompt, max_tokens):
+        assert (prompt, max_tokens) == ("hi", 150)
+        yield SimpleNamespace(text="", generation_tokens=1)
+        yield SimpleNamespace(text="hello", generation_tokens=2)
+        yield SimpleNamespace(text="", generation_tokens=3)  # stop token
+
+    monkeypatch.setitem(sys.modules, "mlx_lm", SimpleNamespace(
+        generate=lambda *args, **kwargs: "hello", stream_generate=stream))
+    monkeypatch.setattr(sys, "argv", [
+        "jang", "inference", "--model", str(tmp_path), "--prompt", "hi",
+        "--max-tokens", "150", "--temperature", "0.0", "--json",
+    ])
+    __main__.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["text"] == "hello"
+    assert result["tokens"] == 3
+    assert result["tokens_per_sec"] == (3 / result["elapsed_s"] if result["elapsed_s"] else 0)
+
+
+def test_vl_counts_generated_tokens_not_words(monkeypatch):
+    from types import SimpleNamespace
+    from jang_tools.inference import _generate_vl
+
+    reply = SimpleNamespace(text="hello", generation_tokens=3)
+    monkeypatch.setitem(sys.modules, "mlx_vlm", SimpleNamespace(generate=lambda **kwargs: reply))
+    result = _generate_vl(object(), object(), "hi", 150, None, None)
+    assert result["text"] == reply.text
+    assert result["tokens"] == 3
+
+
 class _FakeInnerTokenizer:
     """Minimal stand-in for a HF tokenizer with a chat template."""
     def __init__(self, template: str | None):
