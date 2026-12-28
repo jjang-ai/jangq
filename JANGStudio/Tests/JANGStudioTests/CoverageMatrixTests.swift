@@ -109,10 +109,9 @@ final class CoverageMatrixTests: XCTestCase {
             for prof in jang {
                 let p = try makePlan(arch, family: .jang, profile: prof)
                 let args = CLIArgsBuilder.args(for: p)
-                XCTAssertEqual(Array(args.prefix(3)), ["-m", "jang_tools", "convert"],
+                XCTAssertEqual(Array(args.prefix(5)), ["-m", "jang_tools", "--progress=json", "--quiet-text", "convert"],
                     "\(arch.label)/\(prof): wrong prefix")
                 XCTAssertTrue(args.contains(prof), "\(arch.label)/\(prof): profile not in args")
-                XCTAssertTrue(args.contains("--progress=json"), "\(arch.label)/\(prof): missing --progress=json")
             }
             if arch.model == "qwen3_5_moe" || arch.model == "minimax_m2" {
                 for prof in jangtq {
