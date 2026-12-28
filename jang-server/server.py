@@ -913,8 +913,8 @@ def create_job(req: JobRequest, request: Request):
     if err := _validate_webhook_url(req.webhook_url):
         raise HTTPException(400, f"webhook_url rejected: {err}")
 
-    # Duplicate detection: same model+profile already running or completed
-    with _lock:
+    def check_limits():
+        """Return a duplicate or reject a full queue with _lock held."""
         for existing in _jobs.values():
             if (existing.model_id == req.model_id
                     and existing.profile == profile
@@ -928,9 +928,7 @@ def create_job(req: JobRequest, request: Request):
                     "message": f"Job already {'running' if existing.phase not in (JobPhase.COMPLETED,) else 'completed'}: {existing.id}",
                 }
 
-    # Per-user limit
-    if req.user:
-        with _lock:
+        if req.user:
             active = sum(
                 1 for j in _jobs.values()
                 if j.user == req.user and j.phase in (
@@ -939,10 +937,14 @@ def create_job(req: JobRequest, request: Request):
                     JobPhase.UPLOADING,
                 )
             )
-        if active >= MAX_JOBS_PER_USER:
-            raise HTTPException(
-                429, f"User '{req.user}' already has {active} active jobs (max {MAX_JOBS_PER_USER})"
-            )
+            if active >= MAX_JOBS_PER_USER:
+                raise HTTPException(
+                    429, f"User '{req.user}' already has {active} active jobs (max {MAX_JOBS_PER_USER})"
+                )
+
+    with _lock:
+        if duplicate := check_limits():
+            return duplicate
 
     # Pre-flight: verify model exists on HF
     from huggingface_hub import HfApi
@@ -985,6 +987,9 @@ def create_job(req: JobRequest, request: Request):
     job.download.files_total = len([s for s in siblings if s.rfilename.endswith(".safetensors")])
 
     with _lock:
+        # Another request may have taken the slot during the model lookup.
+        if duplicate := check_limits():
+            return duplicate
         _jobs[job_id] = job
 
     _save_job(job)
