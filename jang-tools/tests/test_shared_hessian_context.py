@@ -1,6 +1,8 @@
 """Calibrated affine / JANGH encoding: right device, one factorization per Hessian, same bytes."""
 from __future__ import annotations
 
+import weakref
+
 import numpy as np
 import pytest
 import torch
@@ -41,6 +43,22 @@ def test_shared_hessian_is_factorized_once_with_identical_output(name, monkeypat
             alone = encode(w[e : e + 1], [stats[e]])
             for x, y in zip(got[:-1], alone[:-1]):
                 np.testing.assert_array_equal(x[e], y[0])
+
+
+@pytest.mark.parametrize("name", ENCODERS)
+def test_previous_context_is_freed_before_the_next(name, monkeypatch):
+    made, alive = [], []
+    real = janght_builder.compute_mismatch_context
+
+    def _compute(stats, **kw):
+        alive.append(sum(ref() is not None for ref in made))
+        ctx = real(stats, **kw)
+        made.extend(weakref.ref(x) for x in map(ctx.get, ("L", "Hinv", "U", "P")))
+        return ctx
+
+    monkeypatch.setattr(janght_builder, "compute_mismatch_context", _compute)
+    ENCODERS[name][0](torch.randn(E, N, K) * 0.02, [_stats(1), _stats(2), _stats(3)])
+    assert made and alive == [0, 0, 0]
 
 
 @pytest.mark.parametrize("name", ENCODERS)

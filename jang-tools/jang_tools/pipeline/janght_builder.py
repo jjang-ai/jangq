@@ -1149,6 +1149,7 @@ def encode_tensor_affine_torch(
         we = w3[e].to(device=device)
         st = stats_list[e] if (stats_list and e < len(stats_list)) else None
         if st is not None:
+            ctx = None  # or the previous expert's tensors stay in memory while the next are made
             st, ctx = ctx_cache.get(st)
             pk, sc, bi, rep = affine_mismatch_gptq(
                 we,
@@ -1241,6 +1242,7 @@ def encode_tensor_jangh_torch(
         we = w3[e].to(device=device)
         st = stats_list[e] if (stats_list and e < len(stats_list)) else None
         if st is not None:
+            ctx = None  # or the previous expert's tensors stay in memory while the next are made
             st, ctx = ctx_cache.get(st)
             pk3, sc2, _, rep = jangh_mismatch_gptq(we, st, bits=bits, unit_gain=unit_gain, ctx=ctx)
             packed_list.append(pk3[0])
