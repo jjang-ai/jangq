@@ -9,7 +9,7 @@ JANG_K bit allocation (mx.quantize affine, group_size=128):
   Self-attention q/k/v/o:        8-bit
   Embed tokens:                  6-bit
   LM head:                       8-bit
-  Norms, biases, router gate:    fp16 passthrough
+  Norms, biases, router gate:    fp16
 
 Output layout matches MiniMax-M2.7-JANG_2L convention:
   model.layers.<li>.block_sparse_moe.switch_mlp.{gate,up,down}_proj.{weight,scales,biases}
@@ -19,6 +19,7 @@ AWQ:
   s_l = clip((max(|x_l|) + eps) ** 0.5, min=1.0)   per-layer
   w1_stack' = w1_stack * s_l[None, None, :]
   w3_stack' = w3_stack * s_l[None, None, :]
+  gate.weight' = gate.weight * s_l[None, :]
   post_attention_layernorm.weight' = post_attention_layernorm.weight / s_l
   → forward math preserved; quant grid spent on high-importance columns.
 
@@ -301,7 +302,7 @@ def main():
             bytes_out += arr.nbytes
             del t, arr
 
-        # Router gate + correction bias (passthrough)
+        # Router gate + correction bias
         for fn in [
             "block_sparse_moe.gate.weight",
             "block_sparse_moe.e_score_correction_bias",
@@ -309,6 +310,9 @@ def main():
             tname = f"{prefix}.{fn}"
             if tname in weight_map:
                 t = _load_one(SRC, weight_map, tname)
+                # The router also reads the rescaled post-attention norm.
+                if fn == "block_sparse_moe.gate.weight" and li in awq_per_layer:
+                    t = t * awq_per_layer[li][None, :]
                 arr = t.astype(np.float16)
                 writer.add(tname, arr)
                 bytes_in += t.nbytes
@@ -421,7 +425,7 @@ def main():
             "awq": {
                 "enabled": (not args.no_awq) and len(awq_per_layer) > 0,
                 "alpha": 0.5,
-                "scope": "routed_experts.gate_proj+up_proj (joint per-layer)",
+                "scope": "routed_experts.gate_proj+up_proj and router gate (joint per-layer)",
                 "fold_target": "post_attention_layernorm.weight",
                 "scale_floor": 1.0,
             },
