@@ -313,8 +313,8 @@ def main() -> None:
         _GPTQ_DIR = args.gptq_hessian_dir.expanduser()
         if not _GPTQ_DIR.is_dir():
             raise SystemExit(f"--gptq-hessian-dir is not a directory: {_GPTQ_DIR}")
-    if args.embed_bits is not None:
-        EMBED_BITS = int(args.embed_bits)
+    EMBED_BITS = args.embed_bits
+    embed_mode = "fp16" if EMBED_BITS is None else f"affine-{EMBED_BITS}"
     progress = ProgressEmitter(json_to_stderr=False, quiet_text=args.quiet_text)
     src = args.src.expanduser()
     out = args.out.expanduser()
@@ -334,8 +334,8 @@ def main() -> None:
     print(f"  Source:  {src}")
     print(f"  Output:  {out}")
     print(f"  Layers:  {n_layers}  (full-attn {n_full} / sliding {n_layers - n_full})")
-    print(f"  Bits:    attn={ATTN_BITS}  router={ROUTER_BITS}  mlp={MLP_BITS}  embed=fp16  (group_size {gs})")
-    print("  Norm:    scale_shift=0 (NO +1) ; tied/per-layer embeddings, media gates/projectors fp16 ; MTP none")
+    print(f"  Bits:    attn={ATTN_BITS}  router={ROUTER_BITS}  mlp={MLP_BITS}  embed={embed_mode}  (group_size {gs})")
+    print("  Norm:    scale_shift=0 (NO +1), per-layer embeddings and media gates/projectors fp16, MTP none")
 
     progress.phase(1, 3, "scan")
     tensors = _scan_source(src)
@@ -391,6 +391,7 @@ def main() -> None:
     shard_map: dict[str, str] = {}
     overrides: dict[str, dict] = {}
     n_affine = n_pass = 0
+    packed_embed_bits = None
 
     def flush_shard() -> None:
         nonlocal shard_idx, shard_tensors, shard_bytes
@@ -482,6 +483,8 @@ def main() -> None:
                 add_tensor(f"{job_base}.weight", qw)
                 add_tensor(f"{job_base}.scales", qs)
                 add_tensor(f"{job_base}.biases", qb)
+                if job_base.endswith("embed_tokens"):
+                    packed_embed_bits = job_bits
                 # Per-module override ONLY when this module differs from the 8-bit
                 # top-level default (i.e. the 4-bit MLP/embed modules).
                 if job_bits != DEFAULT_TOP_BITS or job_gs != gs:
@@ -523,11 +526,12 @@ def main() -> None:
         "audio": has_audio,
         "video": has_video,
     }
+    tied_embedding = f"affine-{packed_embed_bits}" if packed_embed_bits is not None else "fp16_passthrough"
     quant_block: dict = {
         "group_size": gs,
         "bits": DEFAULT_TOP_BITS,
         "mode": "affine",
-        "tied_embedding": "fp16_passthrough",
+        "tied_embedding": tied_embedding,
     }
     quant_block.update(overrides)
     config["quantization"] = quant_block
@@ -562,10 +566,10 @@ def main() -> None:
                 "attention": ATTN_BITS,
                 "router": ROUTER_BITS,
                 "mlp": MLP_BITS,
-                "embed": 16,
+                "embed": packed_embed_bits if packed_embed_bits is not None else 16,
                 "per_layer_media": 16,
             },
-            "tied_embedding": "fp16_passthrough",
+            "tied_embedding": tied_embedding,
             "norm_convention": "gemma4_scale_shift_zero",
             "multimodal": "fp16_passthrough_embedders_early_fusion",
             "preserved_modal_components": [

@@ -260,18 +260,19 @@ def _scan_source(src: Path) -> list[tuple[str, list[int], Path]]:
                 if key.endswith("_scale_inv"):
                     continue
                 items.append((key, list(header[key].get("shape", [])), sf_path))
-        return items
-
-    # Single-file (gemma-4-12B-it ships one model.safetensors) or sharded.
-    single = src / "model.safetensors"
-    shards = sorted(src.glob("model-*.safetensors"))
-    files = [single] if single.exists() else shards
-    for sf_path in files:
-        with safe_open(str(sf_path), framework="numpy") as f:
-            for key in f.keys():
-                if key.endswith("_scale_inv"):
-                    continue
-                items.append((key, list(f.get_slice(key).get_shape()), sf_path))
+    else:
+        # Single-file (gemma-4-12B-it ships one model.safetensors) or sharded.
+        single = src / "model.safetensors"
+        shards = sorted(src.glob("model-*.safetensors"))
+        files = [single] if single.exists() else shards
+        for sf_path in files:
+            with safe_open(str(sf_path), framework="numpy") as f:
+                for key in f.keys():
+                    if key.endswith("_scale_inv"):
+                        continue
+                    items.append((key, list(f.get_slice(key).get_shape()), sf_path))
+    if not items:
+        raise ValueError(f"No source weights found in {src}")
     return items
 
 
