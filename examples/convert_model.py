@@ -15,15 +15,19 @@ Profiles:
 All profiles auto-detect: MoE experts, MLA attention, bfloat16 needs,
 FP8 source models, VLM vision encoders, gate routing precision.
 """
-import sys
 
 if __name__ == "__main__":
-    from jang_tools.convert import convert_model
     import argparse
+    from jang_tools.allocate import JANG_K_TARGETS, JANG_PROFILES
+    from jang_tools.convert import convert_model
+
+    targets = {name: tiers[2] for name, tiers in JANG_PROFILES.items()}
+    targets.update(JANG_K_TARGETS)
 
     parser = argparse.ArgumentParser(description="Convert model to JANG format")
     parser.add_argument("model_path", help="Source model path")
-    parser.add_argument("-p", "--profile", default="JANG_4M", help="JANG profile")
+    parser.add_argument("-p", "--profile", default="JANG_4M", type=str.upper,
+                        choices=targets, help="JANG profile")
     parser.add_argument("-o", "--output", required=True, help="Output directory")
     parser.add_argument("-m", "--method", default="mse", choices=["mse", "rtn"],
                        help="Quantization method")
@@ -31,7 +35,8 @@ if __name__ == "__main__":
 
     convert_model(
         model_path=args.model_path,
-        output_dir=args.output,
+        output_path=args.output,
         profile=args.profile,
+        target_bits=targets[args.profile],
         quantization_method=args.method,
     )

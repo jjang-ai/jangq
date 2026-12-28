@@ -32,5 +32,4 @@ except TypeError:
         prompt = prompt.replace('reasoning_effort": "none', 'reasoning_effort": "high')
 
 print("=== Reasoning ON ===")
-output = generate(model, tokenizer, prompt=prompt, max_tokens=500, verbose=True)
-print(output)
+generate(model, tokenizer, prompt=prompt, max_tokens=500, verbose=True)

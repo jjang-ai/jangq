@@ -18,5 +18,4 @@ model, tokenizer = load_jang_model(model_path)
 
 messages = [{"role": "user", "content": prompt_text}]
 prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-output = generate(model, tokenizer, prompt=prompt, max_tokens=500, verbose=True)
-print(output)
+generate(model, tokenizer, prompt=prompt, max_tokens=500, verbose=True)
