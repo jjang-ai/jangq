@@ -2260,6 +2260,10 @@ def convert_model_janght(
                     nax_proj_aligned += 1
                 formats_int8_direct.add("mxfp4_i8")
         elif mode in ("keep", "mxfp8") or wt.ndim < 2 or wt.shape[-1] % 32 != 0:
+            if mode == "keep" and "dfly_layers." in src_key and (expert_keys or src_key.endswith(".weight_packed")):
+                # A preserved draft stays unquantized, but native 4-bit weights are decoded here.
+                out_key = out_key.removesuffix(".weight_packed").removesuffix(".weight") + ".weight"
+                wt = wt.to(torch.bfloat16)
             writer.add(out_key, wt)
         elif mode == "jangt":
             kbits = normalize_rate(spec["kbits"])
@@ -2376,6 +2380,7 @@ def convert_model_janght(
             if m and (
                 spec.get("mode") in ("jangt", "jangtq2")
                 or (stack_affine_hy4 and spec.get("mode") == "affine")
+                or (stack_affine_hy4 and spec.get("mode") == "keep" and "dfly_layers." in k)
             ):
                 prefix, e_idx, proj = m.group(1), int(m.group(2)), _PROJ_CANONICAL[m.group(3)]
                 grouped_rot_experts.setdefault((prefix, proj), []).append((e_idx, k))
