@@ -130,3 +130,50 @@ def test_external_dspark_jangt_rejects_unsupported_draft(tmp_path):
     with pytest.raises(ValueError, match="--dspark-mode jangt"):
         convert_model_janght(src, tmp_path / "out", plan, device="cpu", dspark_mode="jangt")
     assert not list((tmp_path / "out").glob("*.safetensors"))
+
+
+def _source(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "config.json").write_text(json.dumps(dict(model_type="deepseek_v4", hidden_size=128, num_hidden_layers=1)))
+    save_file({"embed.weight": torch.ones(32, 128)}, src / "model.safetensors")
+    return src, plan_model_janght(src, target_bpw=4.5)
+
+
+@pytest.mark.parametrize("name", ["attn.wq_a", "attn.wo_a", "ffn.shared_experts.w2", "main_proj"])
+def test_external_dspark_jangt_needs_fp8_projections(tmp_path, name):
+    # The draft loader has no format for a BF16 projection in a JANGT bundle.
+    src, plan = _source(tmp_path)
+    draft = tmp_path / "dspark"
+    draft.mkdir()
+    weights = {f"mtp.0.ffn.experts.0.{proj}.weight": torch.ones(128, 128) for proj in ("w1", "w2", "w3")}
+    weights[f"mtp.0.{name}.weight"] = torch.ones(64, 128, dtype=torch.bfloat16)
+    save_file(weights, draft / "dspark.safetensors")
+    with pytest.raises(ValueError, match=f"FP8 weights for mtp.0.{name}"):
+        convert_model_janght(src, tmp_path / "out", plan, device="cpu", dspark_path=draft, dspark_mode="jangt")
+    assert not list((tmp_path / "out").glob("**/*.safetensors"))
+
+
+def test_external_dspark_jangt_applies_nvfp4_global_scale(tmp_path):
+    src, plan = _source(tmp_path)
+    rng = torch.Generator().manual_seed(3)
+    values = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6])
+    nvfp4, plain = {}, {}
+    for proj in ("w1", "w2", "w3"):
+        base = f"mtp.0.ffn.experts.0.{proj}"
+        codes = torch.randint(0, 16, (128, 128), generator=rng)
+        scale = torch.tensor([0.5, 1.0, 2.0, 4.0])[torch.randint(0, 4, (128, 8), generator=rng)]
+        nvfp4[base + ".weight_packed"] = (codes[:, 0::2] | codes[:, 1::2] << 4).to(torch.uint8)
+        nvfp4[base + ".weight_scale"] = scale.to(torch.float8_e4m3fn)
+        nvfp4[base + ".weight_global_scale"] = torch.tensor([64.0])
+        plain[base + ".weight"] = values[codes] * scale.repeat_interleave(16, dim=1) / 64
+    packed = []
+    for name, weights in (("nvfp4", nvfp4), ("plain", plain)):
+        draft, out = tmp_path / name, tmp_path / f"out-{name}"
+        draft.mkdir()
+        save_file(weights, draft / "dspark.safetensors")
+        convert_model_janght(src, out, plan, device="cpu", dspark_path=draft, dspark_mode="jangt")
+        packed.append(_read(out / "dspark" / "dspark.safetensors"))
+    assert packed[0].keys() == packed[1].keys()
+    for key, value in packed[1].items():
+        assert torch.equal(packed[0][key], value), key

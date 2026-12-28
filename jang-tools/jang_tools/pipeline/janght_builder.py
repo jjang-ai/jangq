@@ -199,6 +199,9 @@ def _quantize_sidecar_drafter_safetensors(
 _EXPERT_UNSTACKED_RE = re.compile(
     r"^(.*(?:\.experts))\.(\d+)\.(w1|w2|w3|gate_proj|up_proj|down_proj)\.(?:weight|weight_packed)$"
 )
+_DSPARK_FP8_RE = re.compile(
+    r"^mtp\.\d+(?:\.attn\.(?:wq_a|wq_b|wkv|wo_a|wo_b)|\.ffn\.shared_experts\.(?:w1|w2|w3)|\.main_proj)\.(?:weight|weight_packed)$"
+)
 _PROJ_CANONICAL = {
     "w1": "gate_proj",
     "w3": "up_proj",
@@ -1618,6 +1621,9 @@ def _build_dspark_jangt_sidecar(
             wt = _dequant_native_fp_tensor(raw_t, scale_t, info.get("native_format")).float()
             mats.append(wt)
         stacked = torch.stack(mats, dim=0)  # (E, N, K)
+        for i, (_, ek) in enumerate(items):
+            if gsk := meta[ek].get("global_scale_key"):
+                stacked[i] /= load_raw_fn(gsk).float()  # NVFP4 stores the reciprocal
         K = int(stacked.shape[-1])
         base = f"{prefix}.{proj}"
         if K % 128 == 0:
@@ -2166,6 +2172,11 @@ def convert_model_janght(
             experts = [k for k in dspark_keys if _EXPERT_UNSTACKED_RE.match(k)]
             if not experts or any(dspark_meta[k]["logical_shape"][-1] % 128 for k in experts):
                 raise ValueError("--dspark-mode jangt needs separate draft expert weights with widths divisible by 128")
+            # These layers are copied as stored, and the draft loader takes them only as FP8.
+            other = [k for k in dspark_keys if _DSPARK_FP8_RE.search(k)
+                     and dspark_meta[k]["native_format"] not in ("mxfp8", "fp8_block")]
+            if other:
+                raise ValueError(f"--dspark-mode jangt needs FP8 weights for {other[0]}")
 
         index = draft / "model.safetensors.index.json"
         if index.is_file():
