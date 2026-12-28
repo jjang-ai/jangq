@@ -62,6 +62,51 @@ def test_dsv41_bundle_matches_cuda_loader(tmp_path: Path):
     assert _read(out / "dspark" / "dspark.safetensors")["mtp.0.main_proj.scales"].shape == (64, D // 32)
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_jangt_replaces_preserved_split_draft(tmp_path, linked):
+    first, second, out = (tmp_path / name for name in ("first", "second", "out"))
+    for src in (first, second):
+        src.mkdir()
+        (src / "config.json").write_text(json.dumps(dict(
+            model_type="deepseek_v41", hidden_size=128, num_hidden_layers=1, dspark_n_routed_experts=1)))
+    main = {"embed.weight": torch.ones(32, 128)}
+    save_file(main, first / "model.safetensors")
+    draft = first / "dspark"
+    draft.mkdir()
+    torch.manual_seed(1)
+    old = {}
+    _fp8(old, "mtp.0.main_proj", 64, 128)
+    weight, scale = "mtp.0.main_proj.weight", "mtp.0.main_proj.scale"
+    index = "model.safetensors.index.json"
+    shards = {weight: "one.safetensors", scale: "two.safetensors"}
+    for key, name in shards.items():
+        save_file({key: old[key]}, draft / name)
+    (draft / index).write_text(json.dumps({"weight_map": shards}))
+    before = {p.name: p.read_bytes() for p in draft.iterdir()}
+    convert_model_janght(first, out, plan_model_janght(first, target_bpw=4.5), device="cpu")
+    saved = out / "dspark"
+    assert json.loads((saved / index).read_text())["weight_map"] == shards
+
+    # Reuse the folder after moving the main shards elsewhere. The draft is still there.
+    for path in out.glob("model-*.safetensors"):
+        path.rename(tmp_path / path.name)
+    if linked:
+        saved.rename(tmp_path / "copy")
+        saved.symlink_to(draft, target_is_directory=True)
+    new = dict(main)
+    _fp8(new, "mtp.0.main_proj", 64, 128)
+    new["mtp.0.ffn.experts.0.w1.weight"] = torch.randn(128, 128, dtype=torch.bfloat16)
+    save_file(new, second / "model.safetensors")
+    convert_model_janght(second, out, plan_model_janght(second, target_bpw=4.5), device="cpu", dspark_mode="jangt")
+
+    # The packer reads an index in preference to the new single file.
+    assert (saved / index).exists() is linked
+    got = _read(saved / "dspark.safetensors")
+    assert torch.equal(got[weight].view(torch.uint8), new[weight].view(torch.uint8))
+    assert "mtp.0.ffn.experts.gate_proj.jt_packed" in got
+    assert {name: (draft / name).read_bytes() for name in before} == before
+
+
 @pytest.mark.parametrize("use_mse_clip", [True, False])
 def test_stacked_experts_keep_bfloat16_scales(use_mse_clip):
     from jang_tools.pipeline.janght_builder import encode_tensor_affine_torch
