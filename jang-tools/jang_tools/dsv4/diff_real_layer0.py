@@ -14,7 +14,6 @@ import mlx.core as mx
 from jang_tools.dsv4.layer_forward import DSV4Config, Block as TorchBlock
 from jang_tools.dsv4.mlx_model import ModelArgs, DeepseekV4DecoderLayer
 from jang_tools.dsv4.weight_loader import ShardIndex
-from jang_tools.dsv4.ops import precompute_freqs_cis
 import json
 
 
@@ -154,6 +153,7 @@ def main():
         hc_mult=src_cfg["hc_mult"], hc_sinkhorn_iters=src_cfg["hc_sinkhorn_iters"],
         hc_eps=src_cfg["hc_eps"],
         rope_theta=src_cfg["rope_theta"], rope_scaling=src_cfg["rope_scaling"],
+        compress_ratios=src_cfg.get("compress_ratios"), compress_rope_theta=cfg_t.compress_rope_theta,
         max_position_embeddings=src_cfg["max_position_embeddings"],
         sliding_window=src_cfg.get("sliding_window", 128),
         rms_norm_eps=src_cfg["rms_norm_eps"],
@@ -167,11 +167,7 @@ def main():
     x_np = rng.standard_normal((B, L, cfg_m.hc_mult, cfg_m.hidden_size)).astype(np.float32) * 0.05
     x_t = torch.from_numpy(x_np).to(torch.bfloat16)
     x_m = mx.array(x_np)
-    freqs_cis = precompute_freqs_cis(
-        cfg_t.rope_head_dim, L, cfg_t.original_seq_len,
-        cfg_t.rope_theta, cfg_t.rope_factor,
-        cfg_t.beta_fast, cfg_t.beta_slow,
-    )
+    freqs_cis = cfg_t.rotary_frequencies(L, ml.self_attn.compress_ratio)
     iids_t = torch.zeros(B, L, dtype=torch.long)
     iids_m = mx.zeros((B, L), dtype=mx.int32)
 

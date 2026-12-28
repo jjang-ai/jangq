@@ -40,7 +40,6 @@ from jang_tools.dsv4.mlx_model import ModelArgs, DeepseekV4DecoderLayer
 # Torch reference
 from jang_tools.dsv4.layer_forward import DSV4Config, Block, load_block_from_shards
 from jang_tools.dsv4.weight_loader import ShardIndex
-from jang_tools.dsv4.ops import precompute_freqs_cis
 
 
 def _compress_ratio_for_layer(cfg_json: dict, layer_id: int) -> int:
@@ -111,11 +110,7 @@ def run(mlx_bundle: Path, source_dir: Path, layer_id: int = 0):
     ids_m = mx.array(input_ids_np.astype(np.int32))
 
     # Precompute freqs_cis for torch
-    fc = precompute_freqs_cis(
-        torch_cfg.rope_head_dim, L, torch_cfg.original_seq_len,
-        torch_cfg.rope_theta, torch_cfg.rope_factor,
-        torch_cfg.beta_fast, torch_cfg.beta_slow,
-    )
+    fc = torch_cfg.rotary_frequencies(L, compress_ratio)
 
     # --- Diff input
     print()

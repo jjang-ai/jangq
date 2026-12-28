@@ -29,7 +29,6 @@ from mlx_lm.models.base import create_attention_mask
 from jang_tools.dsv4.mlx_model import ModelArgs as MLXArgs, DeepseekV4DecoderLayer
 from jang_tools.dsv4.layer_forward import DSV4Config, Block, load_block_from_shards
 from jang_tools.dsv4.weight_loader import ShardIndex
-from jang_tools.dsv4.ops import precompute_freqs_cis
 
 
 def _compress_ratio_for_layer(cfg_json: dict, layer_id: int) -> int:
@@ -168,11 +167,7 @@ def run(source_dir: Path, layer_id: int):
     ids_np = np.random.randint(0, torch_cfg.vocab_size, (B, L)).astype(np.int64)
     ids_t = torch.from_numpy(ids_np)
     ids_m = mx.array(ids_np.astype(np.int32))
-    fc = precompute_freqs_cis(
-        torch_cfg.rope_head_dim, L, torch_cfg.original_seq_len,
-        torch_cfg.rope_theta, torch_cfg.rope_factor,
-        torch_cfg.beta_fast, torch_cfg.beta_slow,
-    )
+    fc = torch_cfg.rotary_frequencies(L, compress_ratio)
 
     print()
     print("=== Full layer forward diff (identical bf16 weights) ===")
