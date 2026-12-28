@@ -59,6 +59,27 @@ class SourcePages(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.run_pack()
 
+    def test_explicit_draft_needs_weights(self):
+        external = self.src.parent / "external"
+        for path in (external, self.draft):
+            with self.assertRaisesRegex(ValueError, "--dspark-path"):
+                self.run_pack(dspark_path=path)
+            self.assertFalse(list(self.dst.glob("*.safetensors")))
+        external.mkdir()
+        (external / "config.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "--dspark-path"):
+            self.run_pack(dspark_path=external)
+        self.draft.rename(external / self.draft.name)
+        self.run_pack(dspark_path=external)
+        self.assertTrue((self.dst / "dspark" / self.draft.name).is_file())
+
+    def test_unused_draft_is_optional(self):
+        self.draft.parent.rename(self.src.parent / "other")
+        self.assertNotIn("dspark", self.run_pack()["sidecars"])
+        self.dst = self.dst.with_name("stripped")
+        result = self.run_pack(dspark_path=self.draft.parent, dspark_mode="strip")
+        self.assertNotIn("dspark", result["sidecars"])
+
     def test_missing_draft_shard(self):
         index = self.draft.parent / "model.safetensors.index.json"
         other = "dspark.layers.0.mlp.gate.weight"

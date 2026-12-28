@@ -2161,6 +2161,8 @@ def convert_model_janght(
             for key, shard in json.loads(index.read_text())["weight_map"].items():
                 if shard not in draft_keys or key not in draft_keys[shard]:
                     raise ValueError(f"Missing draft tensor {key} in {shard}")
+        if dspark_path is not None and (not dspark_path or not any(draft_keys.values())):
+            raise ValueError(f"--dspark-path must point to a directory with DSpark weights: {dspark_path}")
 
     writer = AlignedShardWriter(odir, shard_bytes=int(shard_gib * GIB), page_align=page_align)
     quant_block: dict[str, dict[str, Any]] = {}
