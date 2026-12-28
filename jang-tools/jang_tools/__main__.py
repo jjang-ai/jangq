@@ -804,9 +804,11 @@ def main():
     t0 = time.time()
     try:
         args.func(args)
-        progress.done(ok=True, elapsed_s=time.time() - t0)
+        progress.done(ok=True, output=getattr(args, "progress_output", None),
+                      elapsed_s=time.time() - t0)
     except SystemExit as e:
-        progress.done(ok=False, error=f"exit-code-{e.code}", elapsed_s=time.time() - t0)
+        error = getattr(args, "progress_error", f"exit-code-{e.code}")
+        progress.done(ok=False, error=error, elapsed_s=time.time() - t0)
         raise
     except Exception as e:
         progress.done(ok=False, error=f"{type(e).__name__}: {e}", elapsed_s=time.time() - t0)

@@ -312,3 +312,47 @@ def test_dry_run_generates_readme(fake_converted, monkeypatch):
     card = (fake_converted / "README.md").read_text()
     assert "license:" in card
     assert "base_model:" in card
+
+
+@pytest.mark.parametrize("reject_second", [False, True])
+def test_publish_cli_final_event(fake_converted, monkeypatch, capsys, reject_second):
+    from types import SimpleNamespace
+    from jang_tools import __main__ as cli
+
+    (fake_converted / "README.md").write_text("Model card")
+    uploads = []
+
+    def upload_file(*, path_in_repo, token, **kwargs):
+        uploads.append(path_in_repo)
+        if reject_second and len(uploads) == 2:
+            raise RuntimeError(f"rejected {path_in_repo} for {token}")
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(
+        create_repo=lambda **kwargs: None,
+        HfApi=lambda token: SimpleNamespace(upload_file=upload_file),
+    ))
+    monkeypatch.setenv("HF_HUB_TOKEN", "dummy_token")
+    monkeypatch.setattr(sys, "argv", [
+        "jang", "publish", "--model", str(fake_converted),
+        "--repo", "test/model", "--json", "--progress", "json",
+    ])
+    if reject_second:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 3
+    else:
+        cli.main()
+
+    out, err = capsys.readouterr()
+    assert "dummy_token" not in err + out
+    events = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    assert [e["type"] for e in events].count("done") == 1
+    last = json.loads(err.splitlines()[-1])
+    assert last["type"] == "done"
+    assert last["ok"] is not reject_second
+    if reject_second:
+        assert len(uploads) == 2
+        assert f"rejected {uploads[1]} for <redacted>" in last["error"]
+    else:
+        assert len(uploads) == 5
+        assert last["output"] == json.loads(out)["url"]

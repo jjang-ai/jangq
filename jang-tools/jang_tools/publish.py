@@ -201,7 +201,7 @@ def cmd_publish(args) -> None:
                     emitter=emitter,
                     commit_message=commit_message,
                 )
-                emitter.done(ok=True, output=url)
+                args.progress_output = url
                 result = {
                     "dry_run": False,
                     "repo": args.repo,
@@ -228,7 +228,9 @@ def cmd_publish(args) -> None:
             msg = f"{type(e).__name__}: {e}"
             if token and token in msg:
                 msg = msg.replace(token, "<redacted>")
-            print(f"ERROR: publish failed: {msg}", file=sys.stderr)
+            args.progress_error = f"publish failed: {msg}"
+            if args.progress != "json":
+                print(f"ERROR: {args.progress_error}", file=sys.stderr)
             sys.exit(3)
 
     if args.json:
