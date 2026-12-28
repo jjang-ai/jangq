@@ -140,6 +140,18 @@ try:
         flush=True,
     )
 
+    # Each expert writes one slot of an uninitialized stack. A duplicate can
+    # hide a missing slot even when the total number of tensors is right.
+    expected_ids = list(range(n_experts))
+    for (layer_idx, proj), members in expert_groups.items():
+        members.sort(key=lambda t: t[0])
+        ids = [expert for expert, _ in members]
+        if ids != expected_ids:
+            raise ValueError(
+                f"layer {layer_idx} {proj} requires each expert 0..{n_experts - 1} exactly once. "
+                f"Missing {sorted(set(expected_ids) - set(ids))}, got {len(ids)} entries"
+            )
+
     # === Sharded write ===
     shard_idx = 0
     shard_tensors = {}
@@ -282,12 +294,6 @@ try:
     for (layer_idx, proj), members in tqdm(
         sorted(expert_groups.items()), desc="  Experts  "
     ):
-        if len(members) != n_experts:
-            print(
-                f"  WARNING: layer {layer_idx} {proj} has {len(members)} experts "
-                f"(expected {n_experts})"
-            )
-
         out_base = f"model.layers.{layer_idx}.mlp.switch_mlp.{proj}"
         if (
             f"{out_base}.weight" in done_keys
@@ -297,8 +303,6 @@ try:
             total_quantized += 1
             continue
 
-        # Sort by expert_idx so stacking aligns
-        members.sort(key=lambda t: t[0])
         # Load + stack
         stacked = None
         for expert_idx, sf_path in members:
