@@ -1620,13 +1620,21 @@ def _phase_quantize(job: Job):
     job.check_cancelled()
 
     with redirect_stdout(log_capture), redirect_stderr(log_capture):
-        result = convert_model(
-            model_path=str(source_path),
-            output_path=str(output_path),
-            target_bits=target_bits,
-            profile=profile,
-            quantization_method="mse",
-        )
+        try:
+            result = convert_model(
+                model_path=str(source_path),
+                output_path=str(output_path),
+                target_bits=target_bits,
+                profile=profile,
+                quantization_method="mse",
+            )
+        except SystemExit as exc:
+            # A failed capabilities check exits the converter. Fail only this job.
+            raise RuntimeError(str(exc)) from exc
+        finally:
+            # Early exits skip the converter's normal per-job shard cleanup.
+            vars(convert_model).pop("_shard_idx", None)
+            vars(convert_model).pop("_shard_map", None)
 
     actual_bits = result.get("actual_bits", target_bits)
     total_gb = result.get("total_weight_gb", 0)
