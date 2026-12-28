@@ -1,9 +1,9 @@
 """
-JANG FP8 Support — Dequantize FP8 E4M3 weights to float32.
+JANG FP8 Support — Dequantize FP8 E4M3 and E5M2 weights to float32.
 Created by Jinho Jang (eric@jangq.ai)
 
 Handles FP8 prequantized models (MiniMax-M2.5, DeepSeek-V3) by reading
-raw uint8 bytes and applying E4M3 → float32 conversion with block scales.
+raw uint8 bytes and converting to float32 with block scales.
 """
 
 import json
@@ -50,7 +50,7 @@ def load_fp8_tensor(
     shape: list[int],
     scale_inv: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Load an FP8 E4M3 tensor and dequantize to float32.
+    """Load an FP8 E4M3 or E5M2 tensor and dequantize to float32.
 
     Args:
         sf_path: path to safetensors file
@@ -75,7 +75,11 @@ def load_fp8_tensor(
         )
 
     fp8_vals = raw.reshape(shape)
-    result = fp8_e4m3_to_float32(fp8_vals)
+    if info["dtype"] == "F8_E5M2":
+        # E5M2 has the same sign and exponent as float16, with eight fewer fraction bits.
+        result = (fp8_vals.astype(np.uint16) << 8).view(np.float16).astype(np.float32)
+    else:
+        result = fp8_e4m3_to_float32(fp8_vals)
 
     if scale_inv is not None:
         if scale_inv.ndim == 0 or (scale_inv.ndim == 1 and scale_inv.shape[0] == 1):
