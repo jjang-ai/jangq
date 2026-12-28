@@ -106,11 +106,6 @@ def write_jang_v2_model(
     model_config_out["quantization"] = quantization
     _write_json(output_dir / "config.json", model_config_out)
 
-    # Write JANG config
-    jang_config.setdefault("format", FORMAT_NAME)
-    jang_config["format_version"] = FORMAT_VERSION  # 2.0
-    _write_json(output_dir / JANG_CONFIG_FILENAME, jang_config)
-
     # Write tokenizer files. mlxstudio#74: tolerate three content types
     #   - dict        → JSON (parsed earlier, may have eos fixups applied)
     #   - bytes       → binary protobuf (sentencepiece tokenizer.model)
@@ -212,6 +207,12 @@ def write_jang_v2_model(
         "weight_map": weight_map,
     }
     _write_json(output_dir / JANG_V2_INDEX_FILENAME, index)
+
+    # The loader can open a v2 folder without an index and keep initial
+    # weights for missing tensors. Publish the JANG config only after the index.
+    jang_config.setdefault("format", FORMAT_NAME)
+    jang_config["format_version"] = FORMAT_VERSION  # 2.0
+    _write_json(output_dir / JANG_CONFIG_FILENAME, jang_config)
 
     # Write importance matrix if provided
     if importance_data:
