@@ -1624,6 +1624,8 @@ def _build_dspark_jangt_sidecar(
         for i, (_, ek) in enumerate(items):
             if gsk := meta[ek].get("global_scale_key"):
                 stacked[i] /= load_raw_fn(gsk).float()  # NVFP4 stores the reciprocal
+            elif (scale2 := ek.rsplit(".", 1)[0] + ".weight_scale_2") in meta:
+                stacked[i] *= load_raw_fn(scale2).float()  # ModelOpt stores the multiplier
         K = int(stacked.shape[-1])
         base = f"{prefix}.{proj}"
         if K % 128 == 0:

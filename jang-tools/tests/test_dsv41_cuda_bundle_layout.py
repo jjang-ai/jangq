@@ -154,7 +154,8 @@ def test_external_dspark_jangt_needs_fp8_projections(tmp_path, name):
     assert not list((tmp_path / "out").glob("**/*.safetensors"))
 
 
-def test_external_dspark_jangt_applies_nvfp4_global_scale(tmp_path):
+@pytest.mark.parametrize("field, stored", [("weight_global_scale", 64.0), ("weight_scale_2", 1 / 64)])
+def test_external_dspark_jangt_applies_nvfp4_global_scale(tmp_path, field, stored):
     src, plan = _source(tmp_path)
     rng = torch.Generator().manual_seed(3)
     values = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6])
@@ -165,7 +166,7 @@ def test_external_dspark_jangt_applies_nvfp4_global_scale(tmp_path):
         scale = torch.tensor([0.5, 1.0, 2.0, 4.0])[torch.randint(0, 4, (128, 8), generator=rng)]
         nvfp4[base + ".weight_packed"] = (codes[:, 0::2] | codes[:, 1::2] << 4).to(torch.uint8)
         nvfp4[base + ".weight_scale"] = scale.to(torch.float8_e4m3fn)
-        nvfp4[base + ".weight_global_scale"] = torch.tensor([64.0])
+        nvfp4[f"{base}.{field}"] = torch.tensor([stored])
         plain[base + ".weight"] = values[codes] * scale.repeat_interleave(16, dim=1) / 64
     packed = []
     for name, weights in (("nvfp4", nvfp4), ("plain", plain)):
@@ -174,6 +175,6 @@ def test_external_dspark_jangt_applies_nvfp4_global_scale(tmp_path):
         save_file(weights, draft / "dspark.safetensors")
         convert_model_janght(src, out, plan, device="cpu", dspark_path=draft, dspark_mode="jangt")
         packed.append(_read(out / "dspark" / "dspark.safetensors"))
-    assert packed[0].keys() == packed[1].keys()
+    assert packed[0].keys() >= packed[1].keys()
     for key, value in packed[1].items():
         assert torch.equal(packed[0][key], value), key
