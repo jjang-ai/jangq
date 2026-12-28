@@ -37,6 +37,7 @@ import shutil
 import time
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from safetensors import safe_open
@@ -176,6 +177,7 @@ def main():
     args = _parse_args()
     SRC = args.src.expanduser()
     OUT = args.out.expanduser()
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
     cfg = json.loads((SRC / "config.json").read_text())

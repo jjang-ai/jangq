@@ -7,6 +7,7 @@ Output is loadable via load_jangtq.py with TurboQuantLinear Metal kernel.
 """
 import sys, json, gc, shutil
 import argparse
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from pathlib import Path
@@ -80,6 +81,7 @@ try:
         _MIXED_W_BITS = None
         PROFILE = f"JANGTQ{EXPERT_BITS}"
 
+    check_output_directory(SRC, OUT, prestack=not _args.no_prestack)
     OUT.mkdir(parents=True, exist_ok=True)
 
     with open(SRC / "config.json") as f:

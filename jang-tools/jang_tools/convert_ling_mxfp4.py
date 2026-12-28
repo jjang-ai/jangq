@@ -30,6 +30,7 @@ import shutil
 import argparse
 import struct as _struct
 import re
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from pathlib import Path
@@ -77,6 +78,7 @@ EXPERT_KEY_RE = re.compile(
 
 
 try:
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
     with open(SRC / "config.json") as f:

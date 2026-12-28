@@ -41,6 +41,7 @@ Profiles:
 """
 import sys, json, gc, shutil, re
 import argparse
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from pathlib import Path
@@ -84,6 +85,7 @@ if SRC is None or OUT is None:
     sys.exit(1)
 
 try:
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
     with open(SRC / "config.json") as f:

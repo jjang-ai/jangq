@@ -63,6 +63,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 
 _PROJS = ("gate_proj", "up_proj", "down_proj")
@@ -373,6 +374,7 @@ def main(argv=None) -> None:
         }, indent=2))
         return
 
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
     writer = _ShardedWriter(OUT, args.shard_bytes)
     overrides: dict[str, dict] = {}

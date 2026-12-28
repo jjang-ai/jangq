@@ -65,6 +65,7 @@ import shutil
 import time
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import mlx.core as mx
 import numpy as np
 from safetensors import safe_open
@@ -184,6 +185,7 @@ def main() -> int:
     ap.add_argument("--gptq", action="store_true")
     a = ap.parse_args()
     SRC, OUT, GS = a.src, a.out, a.group_size
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
     full_cfg = json.loads((SRC / "config.json").read_text())

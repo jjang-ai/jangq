@@ -38,6 +38,7 @@ import shutil
 import time
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import mlx.core as mx
 
 # Substrings that force fp passthrough regardless of shape.
@@ -78,6 +79,7 @@ def main() -> int:
     ap.add_argument("--group-size", type=int, default=32)
     ap.add_argument("--bits", type=int, default=8)
     a = ap.parse_args()
+    check_output_directory(a.src, a.out)
 
     src_files = sorted(a.src.glob("*.safetensors"))
     if not src_files:

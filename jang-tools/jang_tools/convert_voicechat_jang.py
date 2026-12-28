@@ -38,6 +38,7 @@ import shutil
 import time
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import mlx.core as mx
 import numpy as np
 from safetensors.numpy import load_file
@@ -137,6 +138,7 @@ def main() -> int:
     ap.add_argument("--floor", action="append", default=[], metavar="SUBSTR=BITS",
                     help="raise the floor for any module path containing SUBSTR")
     a = ap.parse_args()
+    check_output_directory(a.src, a.out)
 
     stats = json.loads(a.calib_json.read_text())["stats"]
     second = {k[: -len(".second_moment")]: v

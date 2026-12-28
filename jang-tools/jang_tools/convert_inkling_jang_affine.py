@@ -38,6 +38,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import mlx.core as mx
 import numpy as np
 from safetensors import safe_open
@@ -549,8 +550,7 @@ def convert(
     out = Path(out).expanduser().resolve()
     if not src.is_dir():
         raise FileNotFoundError(f"source model not found: {src}")
-    if out == src:
-        raise ValueError("output must differ from source")
+    check_output_directory(src, out)
     existing_artifacts = (
         list(out.glob("model-*.safetensors"))
         + list(out.glob("model.safetensors.index.json"))

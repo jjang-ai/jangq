@@ -31,6 +31,7 @@ import gc
 import argparse
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from tqdm import tqdm
@@ -119,7 +120,9 @@ else:
 # (effectively ±v after Hadamard rotation), and routed experts dominate model
 # behavior. Expect a meaningful coherence drop vs JANGTQ2.
 
-OUT.mkdir(parents=True, exist_ok=True)
+if not _args.dry_run:
+    check_output_directory(SRC, OUT)
+    OUT.mkdir(parents=True, exist_ok=True)
 
 with open(SRC / "config.json") as f:
     config = json.load(f)
