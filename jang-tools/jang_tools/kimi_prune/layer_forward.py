@@ -106,6 +106,10 @@ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     return (x32 * rms).mul_(weight.float()).to(in_dtype)
 
 
+def _yarn_mscale(factor: float, multiplier: float) -> float:
+    return 1.0 + 0.1 * multiplier * math.log(factor) if factor > 1 else 1.0
+
+
 def precompute_rope_cos_sin(
     head_dim: int,
     max_pos: int,
@@ -118,22 +122,33 @@ def precompute_rope_cos_sin(
     # LLaMA/DSV3 convention: freqs = base^(-2i/head_dim) for i in [0, head_dim/2).
     inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, dtype=torch.float32,
                                             device=device) / head_dim))
-    # Optional NTK/YaRN scaling
+    amplitude = 1.0
     if scaling is not None:
         stype = scaling.get("type", scaling.get("rope_type", ""))
         if stype in ("linear",):
             factor = float(scaling.get("factor", 1.0))
             inv_freq = inv_freq / factor
-        elif stype in ("dynamic", "yarn"):
-            # For calibration we mostly run <= max_position_embeddings so
-            # this branch is rarely active. Proper YaRN is complex —
-            # fall back to base rope (inv_freq) which is accurate for
-            # positions within the trained context. Flag for future work.
-            pass
+        elif stype == "yarn":
+            factor = scaling["factor"]
+            original = scaling["original_max_position_embeddings"]
+
+            def correction_dim(beta):
+                return head_dim * math.log(original / (2 * math.pi * beta)) / (2 * math.log(base))
+
+            low = max(0, math.floor(correction_dim(scaling.get("beta_fast", 32))))
+            high = min(head_dim - 1, math.ceil(correction_dim(scaling.get("beta_slow", 1))))
+            pairs = torch.arange(head_dim // 2, device=device, dtype=torch.float32)
+            ramp = ((pairs - low) / max(high - low, 0.001)).clamp(0, 1)
+            inv_freq = inv_freq * (1 - ramp) + (inv_freq / factor) * ramp
+
+            # The all-dimension part is applied to the attention scores below.
+            amplitude = _yarn_mscale(factor, scaling.get("mscale", 1.0)) / _yarn_mscale(
+                factor, scaling.get("mscale_all_dim", 0.0)
+            )
     t = torch.arange(max_pos, dtype=torch.float32, device=device)
     freqs = torch.outer(t, inv_freq)  # (T, head_dim/2)
-    cos = freqs.cos().to(dtype)
-    sin = freqs.sin().to(dtype)
+    cos = (freqs.cos() * amplitude).to(dtype)
+    sin = (freqs.sin() * amplitude).to(dtype)
     return cos, sin  # (T, head_dim/2)
 
 
@@ -144,8 +159,9 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     cos/sin: (T, D/2)
     """
     half = x.shape[-1] // 2
-    x1 = x[..., :half]
-    x2 = x[..., half:]
+    # Kimi stores adjacent real/imaginary pairs in both MLA projections.
+    x1 = x[..., 0::2]
+    x2 = x[..., 1::2]
     # Figure out which axis is T: it's the one whose length matches cos.shape[0].
     T = cos.shape[0]
     # Build a broadcast-compatible view: (1, T, 1, half) if x is (B, T, H, D)
@@ -235,6 +251,9 @@ def mla_attention(
 
     # Scaled dot-product attention with causal mask.
     scale = 1.0 / math.sqrt(d_q)
+    scaling = cfg.rope_scaling or {}
+    if scaling.get("type", scaling.get("rope_type")) == "yarn":
+        scale *= _yarn_mscale(scaling["factor"], scaling.get("mscale_all_dim", 0.0)) ** 2
     attn = torch.matmul(q, k.transpose(-2, -1)) * scale      # (B, Hq, T, T)
     mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), diagonal=1)
     attn = attn.masked_fill(mask, float("-inf"))
