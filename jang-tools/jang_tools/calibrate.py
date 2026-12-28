@@ -708,6 +708,8 @@ def _calibrate_torch(
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.Linear):
             continue
+        if not matches_calibration_target(name, targets):
+            continue
         if any(skip in name for skip in skip_patterns):
             continue
 
