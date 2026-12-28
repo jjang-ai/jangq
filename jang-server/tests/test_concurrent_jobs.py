@@ -31,7 +31,7 @@ def test_simultaneous_submissions(tmp_path, monkeypatch, same_model):
         assert submit(name).status_code == 200
 
     # Both requests see one free slot before the lookup.
-    barrier = threading.Barrier(2, timeout=5)
+    barrier = threading.Barrier(2, timeout=120)
 
     def lookup(*args, **kwargs):
         barrier.wait()

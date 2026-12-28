@@ -895,6 +895,28 @@ def startup():
 
 # ── Submit job ──────────────────────────────────────────────
 
+def _check_job_limits(model_id: str, profile: str, user: str):
+    """Return a duplicate or reject a full queue with _lock held."""
+    active = 0
+    for existing in _jobs.values():
+        if existing.phase in (JobPhase.FAILED, JobPhase.CANCELLED):
+            continue
+        if existing.model_id == model_id and existing.profile == profile:
+            state = "completed" if existing.phase == JobPhase.COMPLETED else "running"
+            return {
+                "duplicate": True,
+                "existing_job": _job_to_dict(existing),
+                "message": f"Job already {state}: {existing.id}",
+            }
+        if existing.user == user and existing.phase != JobPhase.COMPLETED:
+            active += 1
+
+    if user and active >= MAX_JOBS_PER_USER:
+        raise HTTPException(
+            429, f"User '{user}' already has {active} active jobs (max {MAX_JOBS_PER_USER})"
+        )
+
+
 @app.post("/jobs", dependencies=[Depends(check_rate_limit), Depends(check_auth)])
 def create_job(req: JobRequest, request: Request):
     """Submit a new quantization job."""
@@ -913,37 +935,8 @@ def create_job(req: JobRequest, request: Request):
     if err := _validate_webhook_url(req.webhook_url):
         raise HTTPException(400, f"webhook_url rejected: {err}")
 
-    def check_limits():
-        """Return a duplicate or reject a full queue with _lock held."""
-        for existing in _jobs.values():
-            if (existing.model_id == req.model_id
-                    and existing.profile == profile
-                    and existing.phase in (JobPhase.QUEUED, JobPhase.DOWNLOADING,
-                                           JobPhase.DETECTING, JobPhase.ALLOCATING,
-                                           JobPhase.QUANTIZING, JobPhase.WRITING,
-                                           JobPhase.UPLOADING, JobPhase.COMPLETED)):
-                return {
-                    "duplicate": True,
-                    "existing_job": _job_to_dict(existing),
-                    "message": f"Job already {'running' if existing.phase not in (JobPhase.COMPLETED,) else 'completed'}: {existing.id}",
-                }
-
-        if req.user:
-            active = sum(
-                1 for j in _jobs.values()
-                if j.user == req.user and j.phase in (
-                    JobPhase.QUEUED, JobPhase.DOWNLOADING, JobPhase.DETECTING,
-                    JobPhase.ALLOCATING, JobPhase.QUANTIZING, JobPhase.WRITING,
-                    JobPhase.UPLOADING,
-                )
-            )
-            if active >= MAX_JOBS_PER_USER:
-                raise HTTPException(
-                    429, f"User '{req.user}' already has {active} active jobs (max {MAX_JOBS_PER_USER})"
-                )
-
     with _lock:
-        if duplicate := check_limits():
+        if duplicate := _check_job_limits(req.model_id, profile, req.user):
             return duplicate
 
     # Pre-flight: verify model exists on HF
@@ -988,7 +981,7 @@ def create_job(req: JobRequest, request: Request):
 
     with _lock:
         # Another request may have taken the slot during the model lookup.
-        if duplicate := check_limits():
+        if duplicate := _check_job_limits(job.model_id, job.profile, job.user):
             return duplicate
         _jobs[job_id] = job
 
@@ -1111,6 +1104,9 @@ def retry_job(job_id: str):
     job.download.files_total = old_job.download.files_total
 
     with _lock:
+        if duplicate := _check_job_limits(job.model_id, job.profile, job.user):
+            # Retry clients read new_job on every successful response.
+            return {**duplicate, "new_job": duplicate["existing_job"]}
         _jobs[new_id] = job
 
     _save_job(job)
