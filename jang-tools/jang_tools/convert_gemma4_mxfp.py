@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,7 +47,7 @@ from tqdm import tqdm
 
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.capabilities import build_capabilities, verify_directory
-from jang_tools.convert import _remove_stale_jang_artifacts
+from jang_tools.convert import _copy_model_sidecars, _remove_stale_jang_artifacts
 from jang_tools.progress import ProgressEmitter
 from jang_tools.ssm_layout import prepare_mlx_passthrough_tensor
 
@@ -330,10 +329,7 @@ def _patch_chat_template(text: str) -> str:
 
 
 def _copy_sidecars(src: Path, out: Path) -> None:
-    for file_name in SIDECAR_FILES:
-        src_file = src / file_name
-        if src_file.exists():
-            shutil.copy2(str(src_file), str(out / file_name))
+    _copy_model_sidecars(src, out, SIDECAR_FILES)
     # Patch the jinja template (tool_choice==required + safe no-thinking
     # generation tail) and fold it into tokenizer_config so runtimes that read
     # tokenizer_config.chat_template get the same, patched template.
@@ -579,6 +575,7 @@ def main(default_bits: int = 4) -> None:
             "preserve_first_layers": int(args.preserve_first_layers),
             "reason": "gemma4_12b_audio_quality_probe",
         }
+    _copy_sidecars(src, out)  # Capabilities depend on the current chat template.
     caps = build_capabilities({}, config, out)
     if caps is not None:
         config["capabilities"] = caps
@@ -634,7 +631,6 @@ def main(default_bits: int = 4) -> None:
     if caps is not None:
         jang_config["capabilities"] = caps
     (out / "jang_config.json").write_text(json.dumps(jang_config, indent=2), encoding="utf-8")
-    _copy_sidecars(src, out)
 
     ok, msg = verify_directory(out)
     print(f"  verify: {msg}")

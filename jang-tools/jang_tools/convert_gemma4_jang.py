@@ -531,6 +531,7 @@ def main() -> None:
     }
     quant_block.update(overrides)
     config["quantization"] = quant_block
+    _copy_sidecars(src, out)  # Capabilities depend on the current chat template.
     caps = build_capabilities({}, config, out)
     if caps is not None:
         config["capabilities"] = caps
@@ -593,7 +594,6 @@ def main() -> None:
     if caps is not None:
         jang_config["capabilities"] = caps
     (out / "jang_config.json").write_text(json.dumps(jang_config, indent=2), encoding="utf-8")
-    _copy_sidecars(src, out)
 
     ok, msg = verify_directory(out)
     print(f"  verify: {msg}")
