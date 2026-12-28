@@ -8,6 +8,28 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.mark.parametrize("platform, rss, expected_mb", [
+    ("darwin", 400_000_000, 400),
+    ("darwin", 1_200_000_000, 1200),
+    ("linux", 390_625, 400),
+])
+def test_inference_peak_rss_mb(tmp_path, monkeypatch, capsys, platform, rss, expected_mb):
+    from jang_tools import __main__ as cli, inference
+
+    resource = SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: SimpleNamespace(ru_maxrss=rss))
+    monkeypatch.setitem(sys.modules, "resource", resource)
+    monkeypatch.setattr(inference, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(inference, "_load_llm", lambda path: (None, None))
+    monkeypatch.setattr(inference, "_generate_text", lambda *a, **kw: {"text": "hi"})
+    monkeypatch.setattr(sys, "argv", ["jang", "inference", "--model", str(tmp_path),
+                                      "--prompt", "hello", "--json"])
+    cli.main()
+    assert json.loads(capsys.readouterr().out)["peak_rss_mb"] == expected_mb
 
 
 def test_cli_rejects_missing_model(tmp_path):
