@@ -857,7 +857,7 @@ def convert_model(
     if n2_lm_head_bits is not None:
         print(f"  N2 lm_head bits: {n2_lm_head_bits}")
     if force_dtype:
-        print(f"  Force source dtype: {force_dtype} (per-tensor sniff overridden)")
+        print(f"  Force source dtype: {force_dtype}")
     print(f"{'='*60}\n")
 
     # Step 1: Detect architecture
@@ -1450,12 +1450,10 @@ def convert_model(
             continue
 
         with safe_open(str(sf_path), framework="numpy") as f:
-            # force_dtype overrides the per-tensor auto-detect when set:
-            #   fp16 / bf16  → skip fp8 path, load via numpy (bf16 falls back
-            #                   to raw-byte reader if numpy can't handle it).
-            #   fp8          → go directly to fp8 dequant path.
-            #   None (auto)  → the classic try-numpy-then-fallback chain.
-            if force_dtype == "fp8":
+            # FP8 checkpoints often keep embeddings and the output head in half
+            # precision. The override also supports FP8 codes stored as raw bytes.
+            dtype = f.get_slice(tensor_name).get_dtype() if force_dtype == "fp8" else ""
+            if dtype.startswith("F8_") or dtype in ("U8", "I8"):
                 from .fp8 import load_fp8_tensor
                 scale_key = f"{tensor_name}_scale_inv"
                 try:
@@ -1463,7 +1461,7 @@ def convert_model(
                 except Exception:
                     scale_inv = _load_bf16_from_header(str(sf_path), scale_key)
                 weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
-            elif force_dtype == "bf16":
+            elif force_dtype in ("bf16", "fp8"):
                 try:
                     weights = f.get_tensor(tensor_name).astype(np.float32)
                 except (TypeError, AttributeError):

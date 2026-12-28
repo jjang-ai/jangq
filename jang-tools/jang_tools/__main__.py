@@ -566,8 +566,8 @@ def main():
                                "Typical values: 32, 64, 128. Large-expert MoE models (150+) auto-pick "
                                "128 unless this flag overrides.")
     p_convert.add_argument("--force-dtype", choices=["bf16", "fp16", "fp8"], default=None,
-                          help="Treat source tensors as this dtype during load. Overrides the per-tensor "
-                               "safetensors-header sniff. Useful when the header is stripped or mislabeled. "
+                          help="Override source dtype during load. FP8 applies to FP8 and raw byte "
+                               "tensors only, leaving wider weights in their stored precision. "
                                "Default: auto-detect per tensor.")
     p_convert.add_argument("--hadamard", action="store_true",
                           help="Apply Hadamard rotation before quantization (~0.5-1 bit quality gain)")
