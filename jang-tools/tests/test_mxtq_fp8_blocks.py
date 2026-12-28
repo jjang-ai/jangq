@@ -10,7 +10,8 @@ from safetensors.numpy import load_file
 
 
 @pytest.mark.parametrize("converter", ["convert_mxtq", "convert_glm51_jangtq_2l"])
-def test_glm51_respects_fp8_blocks(tmp_path, converter):
+@pytest.mark.parametrize("split", [False, True], ids=["same_file", "scales_in_next_file"])
+def test_glm51_respects_fp8_blocks(tmp_path, converter, split):
     mx = pytest.importorskip("mlx.core")
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
@@ -36,6 +37,8 @@ def test_glm51_respects_fp8_blocks(tmp_path, converter):
 
     experts = {f"model.layers.0.mlp.experts.{i}.gate_proj.weight":
                torch.ones(128, 256, dtype=torch.bfloat16) for i in range(2)}
+    if split:
+        experts.update({k: weights.pop(k) for k in list(weights) if k.endswith("_scale_inv")})
     files = {}
     for i, tensors in enumerate((weights, experts), 1):
         name = f"model-{i:05d}-of-00002.safetensors"

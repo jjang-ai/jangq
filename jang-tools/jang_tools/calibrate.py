@@ -80,6 +80,15 @@ def _fp8_scale_files(weight_files):
     return owners
 
 
+def _source_fp8_scales(folder):
+    """Use the indexed scale owner, even if a second shard has a stale copy."""
+    index = folder / "model.safetensors.index.json"
+    if index.is_file():
+        weights = json.loads(index.read_text())["weight_map"]
+        return {k: folder / file for k, file in weights.items() if k.endswith("_scale_inv")}
+    return _fp8_scale_files(_weight_files(folder))
+
+
 def _fp8_scale(owners, path, f, name):
     from safetensors import safe_open
 
