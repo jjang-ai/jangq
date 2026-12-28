@@ -2424,6 +2424,13 @@ def convert_model_janght(
             if (prefix, proj) in emitted_prefixes:
                 continue
             items.sort(key=lambda x: x[0])
+            if family.family == "deepseek_v4" and re.fullmatch(r"(?:model\.)?layers\.\d+\.ffn\.experts", prefix):
+                # The router uses the source expert number as the row in this stack.
+                for slot, (expert, _) in enumerate(items):
+                    if expert != slot:
+                        raise ValueError(f"{prefix}.{proj}: expected expert {slot}, got {expert}")
+                if len(items) < family.num_experts:
+                    raise ValueError(f"{prefix}.{proj}: missing expert {len(items)} of {family.num_experts} experts")
             rep_key = items[0][1]
             spec = tensor_specs.get(rep_key, {"mode": "keep"})
             role, layer_idx = classify_tensor_role(rep_key, family)
