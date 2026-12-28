@@ -83,6 +83,11 @@ EXPERT_KEY_RE = re.compile(
 # names produces a bundle that loads as nothing.
 EXPERT_SUBMODULE = {"up_proj": "fc1", "down_proj": "fc2"}
 
+REQUIRED_FILES = (
+    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+    "preprocessor_config.json", "generation_config.json",
+)
+
 SHARD_LIMIT = 4 * 1024**3
 
 
@@ -183,6 +188,14 @@ def main() -> int:
     ap.add_argument("--calib", type=Path, default=None)
     ap.add_argument("--gptq", action="store_true")
     a = ap.parse_args()
+
+    # Check the source before replacing any part of a previous bundle.
+    missing = [fn for fn in REQUIRED_FILES if not (a.src / fn).is_file()]
+    if missing:
+        raise SystemExit(
+            f"missing required bundle files in {a.src}: {missing} — refusing to "
+            "emit a bundle that cannot tokenize or preprocess")
+
     SRC, OUT, GS = a.src, a.out, a.group_size
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -536,13 +549,6 @@ def main() -> int:
     }, indent=1))
 
     # ---- support files ---------------------------------------------------
-    # The towers are useless without their preprocessors: image tiling, mel
-    # extraction and the video/EVS path all live in these modules. Shipping the
-    # weights without them is the "VL bundle that cannot see" failure.
-    REQUIRED = [
-        "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
-        "preprocessor_config.json", "generation_config.json",
-    ]
     OPTIONAL_PY = [
         "__init__.py", "configuration.py", "modeling.py", "processing.py",
         "processing_utils.py", "image_processing.py", "video_processing.py",
@@ -550,24 +556,15 @@ def main() -> int:
         "configuration_radio.py", "configuration_nemotron_h.py",
         "modeling_nemotron_h.py",
     ]
-    missing = []
-    for fn in REQUIRED:
-        src_f = SRC / fn
-        if src_f.exists():
-            shutil.copy2(src_f, OUT / fn)
-        else:
-            missing.append(fn)
-    if missing:
-        raise SystemExit(
-            f"missing required bundle files in {SRC}: {missing} — refusing to "
-            "emit a bundle that cannot tokenize or preprocess")
+    for fn in REQUIRED_FILES:
+        shutil.copy2(SRC / fn, OUT / fn)
     n_py = 0
     for fn in OPTIONAL_PY:
         src_f = SRC / fn
         if src_f.exists():
             shutil.copy2(src_f, OUT / fn)
             n_py += 1
-    print(f"  copied {len(REQUIRED)} config/tokenizer files + {n_py} python modules")
+    print(f"  copied {len(REQUIRED_FILES)} config/tokenizer files + {n_py} python modules")
 
     print(f"\n  DONE  {OUT}  {total/2**30:.2f} GiB  ({len(weight_map)} tensors)")
     return 0
