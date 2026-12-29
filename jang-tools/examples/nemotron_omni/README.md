@@ -45,9 +45,10 @@ files. No separate addon download.
 ## Python — install
 
 ```bash
-pip install jang_tools transformers torch torchaudio soundfile pillow \
-            timm open_clip_torch librosa
+pip install "jang[mlx]"
 ```
+
+For multimodal examples, also install `transformers`, `torch`, `torchaudio`, `soundfile`, `pillow`, `timm`, `open_clip_torch` and `librosa`.
 
 ## Python — text-only fast path (mlx_lm or load_jangtq)
 

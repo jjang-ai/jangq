@@ -22,7 +22,7 @@ try:
 except ImportError as _ie:  # pragma: no cover
     raise ImportError(
         "vmlx_engine.loaders.load_jangtq requires `jang_tools` in the "
-        "active Python environment. Install it via `pip install jang-tools` "
+        "active Python environment. Install it via `pip install 'jang[mlx]'` "
         "or use vMLX's bundled Python which ships it by default."
     ) from _ie
 

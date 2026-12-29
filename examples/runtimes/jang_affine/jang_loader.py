@@ -3802,7 +3802,7 @@ def _load_jang_v2(
                     # mlxstudio#95: actionable error so users can self-resolve.
                     logger.error(
                         "  MXTQ shard %s requires jang_tools to dequantize. "
-                        "Install it with:  pip install jang-tools "
+                        "Install it with:  pip install 'jang[mlx]' "
                         "(or `pip install -U vmlx[mxtq]` if vmlx defines that "
                         "extra). The bundle WILL load incorrectly without it. "
                         "Original error: %s",

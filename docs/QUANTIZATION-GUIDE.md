@@ -63,12 +63,11 @@ jang convert /path/to/source-model \
 jang info /path/to/output-JANG_4M
 ```
 
-For model families with AWQ norm folding + Hessian GPTQ (such as Nanbeige, Spark-X2.5, MiniCPM5, K2-Horizon, Kolibri-1, Gemma-4, MiMo-V2.6, Qwen4):
+The `--method` choices for `jang convert` are `mse` (default), `rtn` and `mse-all`. For Hessian-guided GPTQ, install the `jang[torch]` extra and put sample prompts in `corpus.txt`, one per line. Pass the same model and Hessian directory to both commands. Check the conversion summary for the methods selected.
 
 ```bash
-# Example: Spark-X2.5 / MiniCPM5 / Nanbeige calibrated pipeline
-python -m jang_tools.nanbeige.calibrate --model /path/to/src --corpus /path/to/corpus.jsonl --out ./calib
-python -m jang_tools.nanbeige.convert --model /path/to/src --calib ./calib --profile JANG_6M --out /path/to/out
+jang calibrate /path/to/source-model --mode activations --corpus corpus.txt --hessians-out ./hessians -o ./calib.safetensors
+jang affine /path/to/source-model --hessians ./hessians -o /path/to/out
 ```
 
 ### 3.2 JANGH (`tq2_*` Walsh-Hadamard-32 Codebook + Hessian GPTQ)
