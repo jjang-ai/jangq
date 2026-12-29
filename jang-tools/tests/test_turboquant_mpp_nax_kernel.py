@@ -166,6 +166,20 @@ def test_tq_matmul_auto_uses_nax_only_for_prefill_sized_shapes(monkeypatch):
     monkeypatch.setenv("JANGTQ_MPP_NAX", "auto")
     monkeypatch.setattr(tq_kernel, "_tq_matmul_mpp_nax", fake_nax)
 
+    # The small batch takes the ordinary Metal path. On CPU, exercise the
+    # same dispatch with the portable rotation and record its kernel calls.
+    fallback_shapes = []
+    if not mx.metal.is_available():
+        from jang_tools.turboquant.rotation import hadamard_rotate
+
+        def fake_kernel(*, output_shapes, output_dtypes, **_kwargs):
+            fallback_shapes.extend(output_shapes)
+            return [mx.zeros(output_shapes[0], dtype=output_dtypes[0])]
+
+        monkeypatch.delenv("JANGTQ_MPP_DENSE", raising=False)
+        monkeypatch.setattr(tq_kernel, "hadamard_rotate", hadamard_rotate)
+        monkeypatch.setattr(tq_kernel, "_kernel", fake_kernel)
+
     small_x = mx.array(rng.standard_normal((1, in_features)).astype(np.float32))
     small = tq_kernel.tq_matmul(
         small_x, packed, norms, codebook, signs, in_features, bits
@@ -179,6 +193,8 @@ def test_tq_matmul_auto_uses_nax_only_for_prefill_sized_shapes(monkeypatch):
     )
     mx.eval(large)
     assert called["nax"] == 1
+    if not mx.metal.is_available():
+        assert fallback_shapes == [(1, out_features)]
 
 
 def test_gather_nax_matches_existing_kernel_broadcast_topk():
