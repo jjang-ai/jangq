@@ -7,6 +7,7 @@ hundred GB takes well under a second and needs neither MLX nor a GPU.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,23 @@ def is_v2_bundle(path: str | Path) -> bool:
     if (path / JANG_INDEX_FILENAME).exists() or any(path.glob("*.jang.safetensors")):
         return False
     return (path / JANG_V2_INDEX_FILENAME).exists() or any(path.glob("model*.safetensors"))
+
+
+def _missing_shards(names: list[str]) -> str | None:
+    """Without an index, only numbered shards tell us how many to expect."""
+    groups: dict[int, set[int]] = {}
+    for name in names:
+        match = re.fullmatch(r"model(?:\.safetensors)?-(\d+)-of-(\d+)\.safetensors", name)
+        if match:
+            part, total = map(int, match.groups())
+            groups.setdefault(total, set()).add(part)
+    # A complete set can stand next to a leftover shard of another conversion.
+    if any(len(parts) >= total for total, parts in groups.items()):
+        return None
+    for total, parts in groups.items():
+        if len(parts) < total:
+            return f"Incomplete model: found {len(parts)} of {total} shards"
+    return None
 
 
 def _read_header(shard: Path) -> dict[str, Any]:
@@ -82,7 +100,10 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
         shards = sorted(named - set(missing))
     else:
         shards = sorted(on_disk)
-        if len(shards) > 1:
+        missing_shards = _missing_shards(shards)
+        if missing_shards:
+            problems.append(missing_shards)
+        elif len(shards) > 1:
             problems.append(f"{len(shards)} shards but no {JANG_V2_INDEX_FILENAME}")
 
     where: dict[str, str] = {}
