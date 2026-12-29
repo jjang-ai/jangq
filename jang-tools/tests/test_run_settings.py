@@ -79,6 +79,21 @@ def test_converter_refuses_parts_of_another_profile(tmp_path, converter):
     assert not list(out.glob(".jang_run*"))
 
 
+# Stop the second converter halfway through writing its segment map.
+CUT_MAP = """
+import os, runpy, sys
+from pathlib import Path
+write = Path.write_text
+def cut(path, text, *args, **kwargs):
+    if path.parent.name == "seg_00002" and '"weight_map"' in text:
+        write(path, text[:len(text) // 2], *args, **kwargs)
+        os._exit(37)
+    return write(path, text, *args, **kwargs)
+Path.write_text = cut
+runpy.run_module(sys.argv.pop(1), run_name="__main__", alter_sys=True)
+"""
+
+
 @pytest.mark.parametrize("family", ["qwen4_exp", "glm5_next"])
 def test_segment_driver_refuses_segments_of_another_bit_map(tmp_path, monkeypatch, family):
     pytest.importorskip("mlx.core")
@@ -93,16 +108,17 @@ def test_segment_driver_refuses_segments_of_another_bit_map(tmp_path, monkeypatc
     names = [f"model.language_model.layers.0.self_attn.{p}_proj.weight" for p in "qkvo"]
     save_file({n: rng.standard_normal((H, H)).astype(np.float32) for n in names}, str(src / "model-00001.safetensors"))
     maps = {}
+    prefix = "model.layers." if family == "glm5_next" else "default"
     for bits in (4, 8):
         maps[bits] = tmp_path / f"{bits}.json"
-        maps[bits].write_text(json.dumps({"default": {"bits": bits, "group_size": 64}}))
+        maps[bits].write_text(json.dumps({prefix: {"bits": bits, "group_size": 64}}))
     real_run, calls = subprocess.run, []
 
     def run(bits, seg_size="2", stop_after=None):
         def segment(cmd, **kwargs):
             calls.append(cmd)
             if stop_after is not None and len(calls) > stop_after:
-                return subprocess.CompletedProcess(cmd, 1)
+                cmd = [sys.executable, "-c", CUT_MAP, *cmd[cmd.index("-m") + 1:]]
             return real_run(cmd, **kwargs)
 
         calls.clear()
@@ -111,8 +127,10 @@ def test_segment_driver_refuses_segments_of_another_bit_map(tmp_path, monkeypatc
                                           "--seg-size", seg_size])
         driver.main()
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         run(4, stop_after=1)
+    assert exc.value.code == 37
+    assert not (out / "seg_00002" / "map.json").exists()
     assert (out / "seg_00000" / "map.json").exists()
     with pytest.raises(ValueError, match="bit_map"):
         run(8)
@@ -120,7 +138,10 @@ def test_segment_driver_refuses_segments_of_another_bit_map(tmp_path, monkeypatc
         run(4, seg_size="3")
     run(4)
     assert len(calls) == 1  # only the missing segment
-    assert (out / "model.safetensors.index.json").exists() and not list(out.glob(".jang_run*"))
+    assert not list(out.glob(".jang_run*"))
+    owners = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
+    assert len(set(owners.values())) == 2
+    assert {k.split(".")[-2] for k in owners if k.endswith(".weight")} == {"q_proj", "k_proj", "v_proj", "o_proj"}
 
 
 def test_reordered_bit_map_is_another_setting(tmp_path):
