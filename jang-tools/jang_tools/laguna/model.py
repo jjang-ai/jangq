@@ -94,22 +94,20 @@ class LagunaAttention(nn.Module):
         self.rope_dim = int(self.head_dim * self.partial)
         self.window = cfg.sliding_window if self.layer_type == "sliding_attention" else None
 
-        # initialize_rope dispatches on `rope_type`. Default = nn.RoPE,
-        # yarn = YarnRoPE. The HF YaRN dict uses `attention_factor` for
-        # the post-rotation length scaling (`mscale` in YarnRoPE's API),
-        # so remap that key.
-        scaling_cfg = None
-        if rp.get("rope_type") and rp.get("rope_type") != "default":
-            scaling_cfg = dict(rp)
-            if "attention_factor" in scaling_cfg and "mscale" not in scaling_cfg:
-                scaling_cfg["mscale"] = scaling_cfg.pop("attention_factor")
         self.rope = initialize_rope(
             self.rope_dim,
             base=self.rope_base,
             traditional=False,
-            scaling_config=scaling_cfg,
+            scaling_config=rp,
             max_position_embeddings=cfg.max_position_embeddings,
         )
+
+        # YaRN's attention_factor is the final multiplier, whereas the
+        # constructor's mscale is a coefficient in its logarithmic formula.
+        # Some published packs (Laguna-M.1-JANG_*, Laguna-XS.2-JANGTQ) say 1.0
+        # where the original has the formula's value, so 1.0 keeps the formula.
+        if rp.get("rope_type") == "yarn" and rp.get("attention_factor") not in (None, 1.0):
+            self.rope.mscale = float(rp["attention_factor"])
 
         h = cfg.hidden_size
         self.q_proj = nn.Linear(h, self.n_heads * self.head_dim, bias=False)
