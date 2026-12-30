@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
@@ -45,7 +47,7 @@ def _encode_nvfp4_synthetic(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor
     return packed.contiguous(), sf_fp8.contiguous(), wgs, igs
 
 
-def _build_tiny_hy41_nvfp4(root: Path) -> tuple[Path, dict[str, torch.Tensor]]:
+def _build_tiny_hy41_nvfp4(root: Path, draft_nvfp4: bool = False) -> tuple[Path, dict[str, torch.Tensor]]:
     root.mkdir(parents=True, exist_ok=True)
     cfg = {
         "model_type": "hy_v4_flash",
@@ -113,6 +115,7 @@ def _build_tiny_hy41_nvfp4(root: Path) -> tuple[Path, dict[str, torch.Tensor]]:
         "model.layers.1.mlp.shared_experts.up_proj.weight": torch.randn(64, 128, generator=g, dtype=torch.bfloat16),
         "model.layers.1.mlp.shared_experts.down_proj.weight": torch.randn(128, 64, generator=g, dtype=torch.bfloat16),
         # DFly2 inline
+        "model.dfly_layers.0.input_layernorm.weight": torch.ones(128, dtype=torch.bfloat16),
         "model.dfly_layers.mtp_fusion.eh_proj.weight": torch.randn(128, 256, generator=g, dtype=torch.bfloat16),
         "model.dfly_layers.0.self_attn.o_proj.weight": torch.randn(128, 128, generator=g, dtype=torch.bfloat16),
         "model.dfly_layers.0.mlp.gate_proj.weight": torch.randn(256, 128, generator=g, dtype=torch.bfloat16),
@@ -124,16 +127,17 @@ def _build_tiny_hy41_nvfp4(root: Path) -> tuple[Path, dict[str, torch.Tensor]]:
     }
 
     expert_refs: dict[str, torch.Tensor] = {}
-    for e in range(4):
-        for proj in ("gate_proj", "up_proj", "down_proj"):
-            w = torch.randn(64, 64, generator=g, dtype=torch.float32) * 0.1
-            pk, sf, wgs, igs = _encode_nvfp4_synthetic(w)
-            base = f"model.layers.1.mlp.experts.{e}.{proj}"
-            tensors[f"{base}.weight_packed"] = pk
-            tensors[f"{base}.weight_scale"] = sf
-            tensors[f"{base}.weight_global_scale"] = wgs
-            tensors[f"{base}.input_global_scale"] = igs
-            expert_refs[base] = _dequant_native_fp_tensor(pk, sf, "nvfp4", global_scale_t=wgs)
+    nvfp4 = [f"model.layers.1.mlp.experts.{e}.{p}_proj" for e in range(4) for p in ("gate", "up", "down")]
+    if draft_nvfp4:
+        nvfp4 += [name.replace("layers.1", "dfly_layers.1") for name in nvfp4] + ["model.dfly_layers.0.mlp.up_proj"]
+    for base in nvfp4:
+        w = torch.randn(64, 64, generator=g, dtype=torch.float32) * 0.1
+        pk, sf, wgs, igs = _encode_nvfp4_synthetic(w)
+        tensors[f"{base}.weight_packed"] = pk
+        tensors[f"{base}.weight_scale"] = sf
+        tensors[f"{base}.weight_global_scale"] = wgs
+        tensors[f"{base}.input_global_scale"] = igs
+        expert_refs[base] = _dequant_native_fp_tensor(pk, sf, "nvfp4", global_scale_t=wgs)
 
     save_file(tensors, str(root / "model-00001-of-00001.safetensors"))
     wm = {k: "model-00001-of-00001.safetensors" for k in tensors}
@@ -213,3 +217,72 @@ def test_hy41_nvfp4_detect_plan_and_convert_affine_and_jangh(tmp_path: Path):
     assert "model.layers.1.mlp.experts.down_proj.tq2_packed" in wm_jh
     v2_jh_ok, v2_jh_errs = check_v2_bundle(out_jh)
     assert v2_jh_ok, v2_jh_errs
+
+
+@pytest.mark.parametrize("mode", ["strip", "q4", "q8", "preserve", None])
+def test_affine_inline_dfly_mode(tmp_path, monkeypatch, mode):
+    from jang_tools import __main__ as cli
+
+    src, _ = _build_tiny_hy41_nvfp4(tmp_path / "src")
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", [
+        "jang", "affine", str(src), "-o", str(out), "--device", "cpu",
+        "--gate-up-spec", "affine:4", "--down-spec", "affine:4",
+        *(["--dfly-mode", mode] if mode else []),
+    ])
+    cli.main()
+    wm = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
+    quant = json.loads((out / "config.json").read_text())["quantization"]
+    assert "model.layers.1.mlp.experts.gate_up_proj.weight" in wm
+    prefix = "model.dfly_layers."
+    if mode == "strip":
+        assert not any(k.startswith(prefix) for k in wm)
+        assert not any(k.startswith(prefix) for k in quant)
+        assert not detect_family(out, tensor_names=list(wm)).has_dfly2
+        return
+
+    assert prefix + "0.input_layernorm.weight" in wm
+    assert prefix + "mtp_fusion.eh_proj.weight" in wm
+    for name in ("0.mlp.gate_proj", "0.self_attn.o_proj"):
+        base = prefix + name
+        key = base + ".weight"
+        with safe_open(out / wm[key], framework="pt") as f:
+            weight = f.get_tensor(key)
+        if mode == "preserve":
+            assert base not in quant
+            with safe_open(src / "model-00001-of-00001.safetensors", framework="pt") as f:
+                assert torch.equal(weight, f.get_tensor(key))
+        else:
+            bits = int(mode[1:]) if mode else 8  # default for an embedded draft
+            assert quant[base]["bits"] == bits
+            assert weight.shape[1] * 32 == 128 * bits
+            assert base + ".scales" in wm and base + ".biases" in wm
+
+
+@pytest.mark.parametrize("mode", ["preserve", "strip"])
+def test_dfly_mode_with_an_nvfp4_draft(tmp_path, monkeypatch, mode):
+    from jang_tools import __main__ as cli
+
+    src, refs = _build_tiny_hy41_nvfp4(tmp_path / "src", draft_nvfp4=True)
+    out = tmp_path / "out"
+    monkeypatch.setattr(sys, "argv", ["jang", "affine", str(src), "-o", str(out), "--device", "cpu",
+                                      "--dfly-mode", mode])
+    cli.main()
+    wm = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]
+    quant = json.loads((out / "config.json").read_text())["quantization"]
+    if mode == "strip":
+        assert not any("dfly_layers." in k for k in [*wm, *quant])
+        return
+    experts = "model.dfly_layers.1.mlp.experts."
+    stacks = {p: torch.stack([refs[f"{experts}{e}.{p}_proj"] for e in range(4)]) for p in ("gate", "up", "down")}
+    expected = {
+        experts + "gate_up_proj.weight": torch.cat([stacks["gate"], stacks["up"]], dim=1),
+        experts + "down_proj.weight": stacks["down"],
+        "model.dfly_layers.0.mlp.up_proj.weight": refs["model.dfly_layers.0.mlp.up_proj"],
+    }
+    assert {k for k in wm if k.startswith(experts)} == {k for k in expected if k.startswith(experts)}
+    assert not any("weight_packed" in k or "global_scale" in k for k in wm if "dfly_layers." in k)
+    assert not any("dfly_layers." in k for k in quant)
+    for key, want in expected.items():
+        with safe_open(out / wm[key], framework="pt") as f:
+            assert torch.equal(f.get_tensor(key), want.to(torch.bfloat16)), key

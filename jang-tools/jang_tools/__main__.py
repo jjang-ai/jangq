@@ -261,6 +261,7 @@ def _run_universal_convert(args, *, fixed_mode: str | None = None):
             "lm_head_bits": getattr(args, "lm_head_bits", None),
             "vision_mode": getattr(args, "vision_mode", "auto"),
             "mtp_mode": getattr(args, "mtp_mode", "preserve"),
+            "dfly_mode": getattr(args, "dfly_mode", None),
             "ple_mode": getattr(args, "ple_mode", "auto"),
         }.items()
         if v is not None
@@ -674,8 +675,8 @@ def main():
         p.add_argument("--dflash-mode", choices=["preserve", "q4", "q8", "strip"], default="preserve",
                        help="DFlash-2 drafter handling: preserve, q4/q8 (slim linears + BF16 codebooks), or strip")
         p.add_argument("--dflash-path", default=None, help="Optional external DFlash-2 drafter directory to bundle")
-        p.add_argument("--dfly-mode", choices=["preserve", "q4", "q8", "strip"], default="preserve",
-                       help="DFly2 drafter handling: preserve, q4/q8, or strip")
+        p.add_argument("--dfly-mode", choices=["preserve", "q4", "q8", "strip"], default=None,
+                       help="DFly2 drafter handling: preserve, q4/q8, or strip (default: preserve a separate folder, 6/8-bit for embedded weights)")
         p.add_argument("--dfly-path", default=None, help="Optional external DFly2 drafter directory to bundle")
         p.add_argument("--dspark-mode", choices=["preserve", "jangt", "strip"], default="preserve",
                        help="DSpark drafter handling: preserve/jangt or strip")

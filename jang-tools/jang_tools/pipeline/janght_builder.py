@@ -701,6 +701,7 @@ def plan_model_janght(
     overrides = dict(component_overrides or {})
     vision_mode = str(overrides.get("vision_mode") or "auto").strip().lower()
     mtp_mode = str(overrides.get("mtp_mode") or "preserve").strip().lower()
+    dfly_mode_plan = str(overrides.get("dfly_mode") or "auto").strip().lower()
     ple_mode = str(overrides.get("ple_mode") or "auto").strip().lower()
     gate_up_override = parse_component_spec(overrides.get("gate_up_spec"))
     gate_override = parse_component_spec(overrides.get("gate_spec"))
@@ -756,8 +757,13 @@ def plan_model_janght(
 
         # Native MTP / DSpark drafter tensors are excluded from whole-model bpw
         if role == "drafter":
+            dfly = "dfly_layers." in name
+            if dfly and dfly_mode_plan == "strip":
+                # Include protected norms and fusion weights in the skip plan.
+                drafter_tensors.append(name)
+                continue
             excluded_drafter_params += n_elems
-            if _is_force_keep_tensor(name, shape, dtype, family, nfmt):
+            if (dfly and dfly_mode_plan == "preserve") or _is_force_keep_tensor(name, shape, dtype, family, nfmt):
                 excluded_drafter_bytes += n_elems * 2
                 keep_tensors.append(name)
             else:
@@ -881,7 +887,6 @@ def plan_model_janght(
                 "group_size": family.ple_quant_group_size,
                 "isolated_ple": True,
             }
-    dfly_mode_plan = str(overrides.get("dfly_mode") or "auto").strip().lower()
     for tname in drafter_tensors:
         if mtp_mode == "strip" and (tname.startswith("mtp.") or ".mtp." in tname):
             tensor_specs[tname] = {"mode": "skip", "drafter": True}
@@ -2255,6 +2260,10 @@ def convert_model_janght(
                     nax_proj_aligned += 1
                 formats_int8_direct.add("mxfp4_i8")
         elif mode in ("keep", "mxfp8") or wt.ndim < 2 or wt.shape[-1] % 32 != 0:
+            if mode == "keep" and "dfly_layers." in src_key and (expert_keys or src_key.endswith(".weight_packed")):
+                # A preserved draft stays unquantized, but native 4-bit weights are decoded here.
+                out_key = out_key.removesuffix(".weight_packed").removesuffix(".weight") + ".weight"
+                wt = wt.to(torch.bfloat16)
             writer.add(out_key, wt)
         elif mode == "jangt":
             kbits = normalize_rate(spec["kbits"])
@@ -2371,6 +2380,7 @@ def convert_model_janght(
             if m and (
                 spec.get("mode") in ("jangt", "jangtq2")
                 or (stack_affine_hy4 and spec.get("mode") == "affine")
+                or (stack_affine_hy4 and spec.get("mode") == "keep" and "dfly_layers." in k)
             ):
                 prefix, e_idx, proj = m.group(1), int(m.group(2)), _PROJ_CANONICAL[m.group(3)]
                 grouped_rot_experts.setdefault((prefix, proj), []).append((e_idx, k))
@@ -2651,6 +2661,12 @@ def convert_model_janght(
     cfg.pop("quantization_config", None)
     if isinstance(cfg.get("text_config"), dict):
         cfg["text_config"].pop("quantization_config", None)
+    if _dfly_mode_norm == "strip" and not any("dfly_layers." in k for k in weight_map):
+        # detect_family also recognizes a draft from either level of the config.
+        for section in (cfg, cfg.get("text_config")):
+            if isinstance(section, dict):
+                section.pop("dfly_config", None)
+                section.pop("dfly_num_hidden_layers", None)
     affine_entries = [v for v in quant_block.values() if "group_size" in v and "bits" in v]
     modal_g = Counter(v["group_size"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 64
     modal_b = Counter(v["bits"] for v in affine_entries).most_common(1)[0][0] if affine_entries else 4
