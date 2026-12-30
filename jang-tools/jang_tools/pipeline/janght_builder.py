@@ -65,6 +65,7 @@ from .mismatch_gptq import (
     affine_mse_clip_torch,
     affine_rtn_raw_torch,
     affine_stage1_int8_crest,
+    compute_mismatch_context,
     h32_torch,
     jangh_als_rtn_torch,
     jangh_mismatch_gptq,
@@ -1035,6 +1036,33 @@ def _select_device(device: str = "auto") -> torch.device:
     return torch.device("cpu")
 
 
+class _MismatchContextCache:
+    """Factorized calibration for the current expert, on the encode device.
+
+    Experts that share one Hessian also share one ``MismatchStats`` object, so its factorization is
+    reused. Only the latest one is kept: per-expert Hessians would not fit side by side.
+    MPS encodes keep running the column loop on the CPU, as before.
+    """
+
+    def __init__(self, device: torch.device) -> None:
+        self.device = torch.device("cpu") if device.type == "mps" else device
+        self._stats: Optional[MismatchStats] = None
+        self._entry: Optional[tuple[MismatchStats, dict]] = None
+
+    def get(self, stats: MismatchStats) -> tuple[MismatchStats, dict]:
+        if self._entry is None or self._stats is not stats:
+            self._entry = None  # free the previous one first
+            on_dev = MismatchStats(
+                H_q=stats.H_q.to(self.device),
+                C=stats.C.to(self.device),
+                D=stats.D.to(self.device),
+                num_tokens=stats.num_tokens,
+            )
+            self._entry = (on_dev, compute_mismatch_context(on_dev))
+            self._stats = stats
+        return self._entry
+
+
 @torch.no_grad()
 def encode_tensor_affine_torch(
     w_t: torch.Tensor,
@@ -1116,10 +1144,13 @@ def encode_tensor_affine_torch(
     crest_p95s: list[float] = []
     crest_maxs: list[float] = []
     methods: Counter[str] = Counter()
+    ctx_cache = _MismatchContextCache(device)
     for e in range(E):
         we = w3[e].to(device=device)
         st = stats_list[e] if (stats_list and e < len(stats_list)) else None
         if st is not None:
+            ctx = None  # or the previous expert's tensors stay in memory while the next are made
+            st, ctx = ctx_cache.get(st)
             pk, sc, bi, rep = affine_mismatch_gptq(
                 we,
                 st,
@@ -1127,6 +1158,7 @@ def encode_tensor_affine_torch(
                 group_size=group_size,
                 scale_dtype=scale_dtype,
                 max_int8_crest=max_int8_crest,
+                ctx=ctx,
             )
             methods[rep["selected"]] += 1
             crest_p50s.append(float(rep["int8_crest_p50"]))
@@ -1205,11 +1237,14 @@ def encode_tensor_jangh_torch(
 
     packed_list, scale_list = [], []
     methods: Counter[str] = Counter()
+    ctx_cache = _MismatchContextCache(device)
     for e in range(E):
         we = w3[e].to(device=device)
         st = stats_list[e] if (stats_list and e < len(stats_list)) else None
         if st is not None:
-            pk3, sc2, _, rep = jangh_mismatch_gptq(we, st, bits=bits, unit_gain=unit_gain)
+            ctx = None  # or the previous expert's tensors stay in memory while the next are made
+            st, ctx = ctx_cache.get(st)
+            pk3, sc2, _, rep = jangh_mismatch_gptq(we, st, bits=bits, unit_gain=unit_gain, ctx=ctx)
             packed_list.append(pk3[0])
             scale_list.append(sc2[0].cpu().numpy().astype(np.float16))
             methods[rep["selected"]] += 1

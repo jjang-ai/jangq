@@ -920,12 +920,17 @@ def jangh_mismatch_gptq(
     alpha = float(ctx["alpha"]) if alpha_override is None else float(alpha_override)
     cb = torch.from_numpy(odd_cubic_codebook(bits)).to(device=device, dtype=torch.float32)
 
-    Hr = h32_both_torch(H_q)
-    Hr = 0.5 * (Hr + Hr.T)
-    perm = torch.argsort(torch.diagonal(Hr), descending=True)
-    inv_perm = torch.argsort(perm)
-    Hp = Hr[perm][:, perm]
-    _, _, U_p = factorize_damped_hessian(Hp, damp=damp)
+    # Rotated factorization depends on the Hessian only, so callers that pass ``ctx`` pay for it once
+    if ctx.get("h32_damp") != damp:
+        Hr = h32_both_torch(H_q)
+        Hr = 0.5 * (Hr + Hr.T)
+        perm = torch.argsort(torch.diagonal(Hr), descending=True)
+        inv_perm = torch.argsort(perm)
+        Hp = Hr[perm][:, perm]
+        _, _, U_p = factorize_damped_hessian(Hp, damp=damp)
+        ctx["h32"] = (Hr, Hp, perm, inv_perm, U_p)
+        ctx["h32_damp"] = damp
+    Hr, Hp, perm, inv_perm, U_p = ctx["h32"]
 
     H_fp = H_q + C + C.T + D
     base_energy = max(float(((W32 @ H_fp) * W32).sum().item()), 1e-20)
