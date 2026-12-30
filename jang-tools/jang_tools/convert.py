@@ -54,6 +54,26 @@ STALE_JANG_ARTIFACT_PATTERNS: list[str] = [
 ]
 
 
+def _set_aside_config(stale: Path) -> None:
+    """Keep a previous model's settings out of the new pack without deleting them."""
+    import tempfile
+
+    if stale.is_file():
+        with tempfile.NamedTemporaryFile(dir=stale.parent, prefix=stale.name + ".",
+                                         suffix=".leftover", delete=False) as backup:
+            saved = Path(backup.name)
+        stale.replace(saved)
+        print(f"  WARNING: moved stale {stale.name} to {saved.name}")
+
+
+def _copy_model_sidecars(src: Path, out: Path, names: list[str]) -> None:
+    for name in names:
+        if (src / name).exists():
+            shutil.copy2(src / name, out / name)
+        elif name in ("chat_template.jinja", "chat_template.json", "tokenizer_config.json", "generation_config.json"):
+            _set_aside_config(out / name)
+
+
 def _remove_stale_jang_artifacts(output_path: Path) -> list[str]:
     """Remove stale JANG-output files from a pre-existing output_path.
 
