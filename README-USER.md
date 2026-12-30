@@ -193,6 +193,8 @@ print("\(result.tokensPerSecond) tok/s, \(result.tokens) tokens")
 
 ## Using JANG models in Python
 
+For classic JANG text packs with a chat template, use the example below. For other formats, [inspect the bundle first](examples/runtimes/README.md#quick-start).
+
 ```python
 from jang_tools.loader import load_jang_model
 from mlx_lm import generate
@@ -200,19 +202,20 @@ from mlx_lm import generate
 model, tokenizer = load_jang_model("/path/to/JANG-model")
 prompt = tokenizer.apply_chat_template(
     [{"role": "user", "content": "Hello"}],
-    add_generation_prompt=True
+    tokenize=False, add_generation_prompt=True
 )
 response = generate(model, tokenizer, prompt=prompt, max_tokens=200)
 print(response)
 ```
 
-For VL models:
+For supported JANGTQ vision models, install `jang[vlm]` and use the vision loader.
+
 ```python
 from jang_tools.load_jangtq_vlm import load_jangtq_vlm_model
 from mlx_vlm import generate
 from PIL import Image
 
-model, processor = load_jangtq_vlm_model("/path/to/JANG-VL-model")
+model, processor = load_jangtq_vlm_model("/path/to/JANGTQ-VL-model")
 image = Image.open("photo.jpg")
 response = generate(model, processor, image=image, prompt="Describe.", max_tokens=200)
 ```
