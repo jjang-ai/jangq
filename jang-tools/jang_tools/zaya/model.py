@@ -137,13 +137,13 @@ class ZayaPartialRoPE(nn.Module):
         )
         positions = mx.arange(L, dtype=mx.float32)
         if isinstance(offset, mx.array):
-            positions = positions + offset.astype(mx.float32)
+            positions = positions + offset.astype(mx.float32).reshape(-1, 1)
         else:
             positions = positions + float(offset)
-        freqs = positions[:, None] * inv_freq[None, :]
+        freqs = positions[..., None] * inv_freq
         emb = mx.concatenate([freqs, freqs], axis=-1)
-        cos = mx.cos(emb).astype(x.dtype).reshape(1, 1, L, self.rotary_dim)
-        sin = mx.sin(emb).astype(x.dtype).reshape(1, 1, L, self.rotary_dim)
+        cos = mx.cos(emb).astype(x.dtype).reshape(-1, 1, L, self.rotary_dim)
+        sin = mx.sin(emb).astype(x.dtype).reshape(-1, 1, L, self.rotary_dim)
         x_rot = x[..., : self.rotary_dim]
         x_pass = x[..., self.rotary_dim :]
         x_rot = (x_rot * cos) + (self._rotate_half(x_rot) * sin)
@@ -184,6 +184,16 @@ class ZayaCCAAttention(nn.Module):
             return cache[0], cache[1]
         return cache, None
 
+    @staticmethod
+    def _tail(x, size, cache):
+        # x starts with the previous state. A fully padded chunk must keep it.
+        n = x.shape[1] - size
+        if getattr(cache, "lengths", None) is None:
+            return x[:, n:]
+        end = mx.clip(cache.lengths, 0, n)
+        indices = end[:, None] + mx.arange(size)
+        return mx.take_along_axis(x, indices[..., None], axis=1)
+
     def _causal_convs(self, qk: mx.array, state_cache: Optional[ArraysCache]):
         conv_state = (
             state_cache[0] if state_cache is not None and state_cache.cache else None
@@ -198,17 +208,21 @@ class ZayaCCAAttention(nn.Module):
         conv1 = self.qkv.conv_qk[1](conv0)
 
         if state_cache is not None:
-            state_cache[0] = mx.stop_gradient(qk_with_state[:, -self.total_padding :, :])
+            state_cache[0] = mx.stop_gradient(
+                self._tail(qk_with_state, self.total_padding, state_cache)
+            )
         return conv1
 
     def _shift_hidden(self, h: mx.array, state_cache: Optional[ArraysCache]):
         prev = state_cache[1] if state_cache is not None and state_cache.cache else None
         if prev is None:
             prev = mx.zeros((h.shape[0], 1, h.shape[-1]), dtype=h.dtype)
-        shifted = mx.concatenate([prev, h], axis=1)[:, :-1, :]
+        shifted = mx.concatenate([prev, h], axis=1)
         if state_cache is not None:
-            state_cache[1] = mx.stop_gradient(h[:, -1:, :])
-        return shifted
+            state_cache[1] = mx.stop_gradient(self._tail(shifted, 1, state_cache))
+            if getattr(state_cache, "lengths", None) is not None:
+                state_cache.advance(h.shape[1])
+        return shifted[:, :-1, :]
 
     def __call__(
         self,
@@ -218,6 +232,12 @@ class ZayaCCAAttention(nn.Module):
     ) -> mx.array:
         B, L, _ = x.shape
         kv_cache, state_cache = self._state_cache(cache)
+        offset = kv_cache.offset if kv_cache is not None else 0
+        if isinstance(offset, mx.array):
+            # Left padding has negative positions. Keep its embeddings out of
+            # the causal convolutions and the previous-token value projection.
+            valid = offset.reshape(-1, 1) + mx.arange(L) >= 0
+            x = mx.where(valid[..., None], x, 0)
 
         q_pre = self.qkv.linear_q(x).reshape(B, L, self.n_heads, self.head_dim)
         k_pre = self.qkv.linear_k(x).reshape(B, L, self.n_kv_heads, self.head_dim)
@@ -271,7 +291,6 @@ class ZayaCCAAttention(nn.Module):
         keys = keys.transpose(0, 2, 1, 3)
         values = values.transpose(0, 2, 1, 3)
 
-        offset = kv_cache.offset if kv_cache is not None else 0
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
         if kv_cache is not None:
