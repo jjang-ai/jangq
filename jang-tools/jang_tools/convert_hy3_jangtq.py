@@ -133,25 +133,24 @@ if config.get("model_type") != "hy_v3":
     )
 
 index_path = SRC / "model.safetensors.index.json"
-if not _args.dry_run:
-    if not index_path.exists():
-        raise SystemExit(
-            f"missing {index_path}; refusing to convert a partial Hy3 download"
-        )
+indexed: dict[Path, set[str]] = {}
+if index_path.is_file():
     with open(index_path) as f:
         source_index = json.load(f)
-    missing_shards = sorted(
-        {
-            shard
-            for shard in source_index.get("weight_map", {}).values()
-            if not (SRC / shard).exists()
-        }
-    )
+    for key, shard in source_index.get("weight_map", {}).items():
+        indexed.setdefault(SRC / shard, set()).add(key)
+    if not indexed:
+        raise SystemExit(f"No source weights listed in {index_path}")
+    missing_shards = sorted(path for path in indexed if not path.is_file())
     if missing_shards:
         raise SystemExit(
             f"source download incomplete: {len(missing_shards)} shards missing; "
             f"first missing={missing_shards[0]}"
         )
+elif not _args.dry_run:
+    raise SystemExit(
+        f"missing {index_path}; refusing to convert a partial Hy3 download"
+    )
 
 n_layers = int(config["num_hidden_layers"])
 n_experts = int(config["num_experts"])
@@ -270,11 +269,19 @@ print(flush=True)
 progress.phase(1, 3, "scan")
 print("\n  Scanning source...", flush=True)
 all_tensors: list[tuple[str, list[int], Path]] = []
-for sf in sorted(SRC.glob("model-*.safetensors")):
+for sf in sorted(indexed or SRC.glob("model-*.safetensors")):
     with safe_open(str(sf), framework="numpy") as f:
-        for k in f.keys():
+        keys = f.keys()
+        if indexed:
+            missing = indexed[sf].difference(keys)
+            if missing:
+                raise SystemExit(f"{sf.name} lacks indexed weight {min(missing)}")
+            keys = [key for key in keys if key in indexed[sf]]
+        for k in keys:
             shape = list(f.get_slice(k).get_shape())
             all_tensors.append((k, shape, sf))
+if not all_tensors:
+    raise SystemExit(f"No source weights found in {SRC}")
 print(f"  Found {len(all_tensors)} tensors", flush=True)
 
 if _args.dry_run:
