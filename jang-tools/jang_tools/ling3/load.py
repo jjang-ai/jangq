@@ -5,7 +5,6 @@ Created by Jinho Jang (eric@jangq.ai)
 
 from __future__ import annotations
 
-import glob
 import json
 from pathlib import Path
 
@@ -13,6 +12,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_unflatten
 
+from jang_tools.loader import _bundle_weight_files
 from jang_tools.ling3.model import Model, ModelArgs
 
 
@@ -22,12 +22,10 @@ def load_config(path: str | Path) -> ModelArgs:
 
 
 def load_weights(path: str | Path) -> dict[str, mx.array]:
-    files = sorted(glob.glob(str(Path(path) / "*.safetensors")))
-    if not files:
-        raise FileNotFoundError(f"no safetensors under {path}")
+    files = _bundle_weight_files(Path(path), pattern="*.safetensors")
     weights: dict[str, mx.array] = {}
     for f in files:
-        weights.update(mx.load(f))
+        weights.update(mx.load(str(f)))
     return weights
 
 

@@ -12,13 +12,13 @@ Key transformations (HF checkpoint → MLX module tree):
   - mtp.* and model.visual.* set aside (returned separately).
 """
 
-import glob
 import json
 import re
 from pathlib import Path
 
 import mlx.core as mx
 
+from jang_tools.loader import _bundle_weight_files
 from .modeling import Model, Qwen4ExpTextArgs
 
 # suffixes storing (weight - 1); module uses plain RMSNorm ⇒ add 1 at load
@@ -107,8 +107,8 @@ def load_bundle(bundle_dir: str, lazy: bool = True) -> Model:
     model = Model(args)
 
     weights = {}
-    for f in sorted(glob.glob(str(Path(bundle_dir) / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in _bundle_weight_files(Path(bundle_dir)):
+        weights.update(mx.load(str(f)))
     # bundles ship visual.* and mtp.* (contract: always include); the text
     # runtime loads only its own modules
     weights = {k: v for k, v in weights.items()
@@ -155,8 +155,8 @@ def load_model(model_dir: str, lazy: bool = True, strict: bool = True) -> Model:
     model = Model(args)
 
     weights = {}
-    for f in sorted(glob.glob(str(Path(model_dir) / "model-*.safetensors"))):
-        weights.update(mx.load(f, return_metadata=False) if False else mx.load(f))
+    for f in _bundle_weight_files(Path(model_dir)):
+        weights.update(mx.load(str(f)))
 
     text, _mtp, _visual = sanitize(weights, args)
 

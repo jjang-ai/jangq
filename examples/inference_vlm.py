@@ -17,7 +17,7 @@ from mlx_vlm.utils import (
 )
 from mlx_vlm import generate
 from mlx_vlm.prompt_utils import apply_chat_template
-from jang_tools.loader import _get_v2_weight_files, _fix_quantized_bits
+from jang_tools.loader import _bundle_weight_files, _fix_quantized_bits
 
 model_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("JANGQ-AI/Mistral-Small-4-119B-A6B-JANG_2L")
 image_path = sys.argv[2] if len(sys.argv) > 2 else None
@@ -25,6 +25,7 @@ prompt_text = sys.argv[3] if len(sys.argv) > 3 else "Describe what you see in th
 
 print(f"Loading VLM: {model_path}...")
 vlm_config = json.loads((model_path / "config.json").read_text())
+weight_files = _bundle_weight_files(model_path)
 
 model_class, _ = get_model_and_args(config=vlm_config)
 model_config = model_class.ModelConfig.from_dict(vlm_config)
@@ -40,7 +41,7 @@ def class_pred(p, m):
 qbits = vlm_config.get("quantization", {}).get("bits", 4)
 nn.quantize(model, group_size=64, bits=qbits, class_predicate=class_pred)
 
-for sf in _get_v2_weight_files(model_path):
+for sf in weight_files:
     w = mx.load(str(sf))
     clean = {k: v for k, v in w.items()
              if not k.endswith(".importance") and not k.startswith("mtp.")

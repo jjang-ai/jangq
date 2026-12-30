@@ -14,13 +14,13 @@ fp32 keeps at load: A_log, dt_bias, e_score_correction_bias, hc_base, hc_scale.
 
 from __future__ import annotations
 
-import glob
 import json
 import re
 from pathlib import Path
 
 import mlx.core as mx
 
+from jang_tools.loader import _bundle_weight_files
 from .modeling import Glm5Args, Glm5NextForCausalLM
 
 FP32_SUFFIXES = ("A_log", "dt_bias", "e_score_correction_bias", "hc_base", "hc_scale")
@@ -72,8 +72,8 @@ def load_bundle(bundle_dir: str) -> Glm5NextForCausalLM:
     assert qmap, "bundle config has no per-module quantization block"
 
     weights = {}
-    for f in sorted(glob.glob(str(d / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in _bundle_weight_files(d):
+        weights.update(mx.load(str(f)))
     weights = {k: v for k, v in weights.items()
                if not k.startswith("visual.")
                and not re.match(rf"model\.layers\.{args.num_hidden_layers}\.", k)
@@ -98,8 +98,8 @@ def load_model(model_dir: str, dtype=mx.bfloat16) -> Glm5NextForCausalLM:
     cfg = json.loads((d / "config.json").read_text())
     args = Glm5Args.from_config(cfg)
     weights = {}
-    for f in sorted(glob.glob(str(d / "model*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in _bundle_weight_files(d):
+        weights.update(mx.load(str(f)))
     weights = sanitize(weights, args.num_hidden_layers)
     cast = {k: (v if any(k.endswith(s) for s in FP32_SUFFIXES) or v.dtype == mx.uint32
                 else v.astype(dtype)) for k, v in weights.items()}
