@@ -311,14 +311,15 @@ def test_dsv4_converter_v3_metadata_allows_explicit_hash_layer_override(monkeypa
 def test_dsv4_converter_help_renders_percent_literals():
     """argparse help strings must escape percent signs."""
     result = subprocess.run(
-        [sys.executable, str(CONVERTER), "--help"],
+        [sys.executable, "-m", "jang_tools.dsv4.convert_dsv4_jangtq", "--help"],
+        cwd=CONVERTER.parents[2],
         check=False,
         text=True,
         capture_output=True,
     )
 
     assert result.returncode == 0
-    assert "80% MMLU" in result.stdout
+    assert "80% MMLU" in " ".join(result.stdout.split())
 
 
 def test_dsv4_converter_default_variant_is_runtime_candidate_v3():
