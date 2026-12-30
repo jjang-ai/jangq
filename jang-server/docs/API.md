@@ -675,7 +675,7 @@ Every job endpoint returns this structure:
 |-------|------|-------------|
 | `bytes_done` | int | Bytes uploaded so far |
 | `bytes_total` | int | Total output size in bytes |
-| `speed_mbps` | float | Upload speed in MB/s |
+| `speed_mbps` | float | Average MiB/s after the upload finishes, using the final folder size and time spent in `upload_folder`. Includes files the service may already have. |
 | `eta_seconds` | int | Estimated seconds remaining |
 
 **`result` object (populated on completion):**

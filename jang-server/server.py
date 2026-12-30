@@ -1691,7 +1691,9 @@ def _phase_upload(job: Job):
     repo_name = output_path.name
     repo_id = f"{HF_ORG}/{repo_name}"
 
-    # Calculate total upload size
+    # Measure the folder with the final model card, even when replacing an old one.
+    job.check_cancelled()
+    (output_path / "README.md").write_text(_generate_model_card(job, output_path))
     upload_bytes = sum(f.stat().st_size for f in output_path.rglob("*") if f.is_file())
     job.upload.bytes_total = upload_bytes
 
@@ -1703,24 +1705,17 @@ def _phase_upload(job: Job):
 
     job.check_cancelled()
 
-    # Generate model card
-    readme_content = _generate_model_card(job, output_path)
-    readme_path = output_path / "README.md"
-    readme_path.write_text(readme_content)
-
     api = HfApi(token=HF_UPLOAD_TOKEN)
 
     # Create repo
     api.create_repo(repo_id, exist_ok=True, repo_type="model")
-
-    # Upload with progress monitor
-    speed_tracker = {"last_bytes": 0, "last_time": time.time()}
 
     # We can't get per-byte progress from upload_folder easily,
     # so we track by counting uploaded files
     total_files = sum(1 for f in output_path.rglob("*") if f.is_file())
     job.quantization.shards_total = total_files
 
+    started = time.monotonic()
     api.upload_folder(
         folder_path=str(output_path),
         repo_id=repo_id,
@@ -1728,6 +1723,9 @@ def _phase_upload(job: Job):
         commit_message=f"JANG {job.profile}: {job.model_id}",
     )
 
+    elapsed = time.monotonic() - started
+    if elapsed > 0:
+        job.upload.speed_mbps = upload_bytes / (1024 * 1024) / elapsed
     job.upload.bytes_done = upload_bytes
     job.progress_pct = 100.0
     job.timing.upload_finished = time.time()
