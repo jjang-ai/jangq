@@ -69,20 +69,21 @@ def test_recurrence_matches_torch():
 
 
 def test_gate_matches_torch():
-    """-exp(A_log) * softplus(f + dt_bias), clamped at lower_bound."""
-    f = _rand(B, T, H, K, seed=5) * 4.0            # wide enough to exercise the clamp
+    """Check both branches of the BailingHybrid forget gate."""
+    f = _rand(B, T, H, K, seed=5)
     A_log = torch.log(torch.linspace(1, 16, H))
     dt_bias = _rand(H * K, seed=6)
+    gate_input = f + dt_bias.view(H, K)
+    rate = A_log.exp().view(1, 1, H, 1)
+    args = (mx.array(f.numpy()), mx.array(A_log.numpy()), mx.array(dt_bias.numpy()))
 
-    ref = -A_log.exp().view(1, 1, H, 1) * torch.nn.functional.softplus(
-        f + dt_bias.view(H, K)
-    )
-    ref = ref.clamp(min=-5.0)
+    # Safe gating is on by default. The bound scales the sigmoid.
+    for bound in (-5.0, -3.0):
+        ref = bound * torch.sigmoid(rate * gate_input)
+        assert _rel_err(np.array(kda_gate(*args, bound)), ref.numpy()) < 1e-5
 
-    got = kda_gate(mx.array(f.numpy()), mx.array(A_log.numpy()), mx.array(dt_bias.numpy()), -5.0)
-    assert _rel_err(np.array(got), ref.numpy()) < 1e-5
-    # the clamp must actually be exercised, or this test proves nothing
-    assert (ref <= -5.0 + 1e-6).any()
+    ref = -rate * torch.nn.functional.softplus(gate_input)
+    assert _rel_err(np.array(kda_gate(*args, None)), ref.numpy()) < 1e-5
 
 
 def test_l2norm_matches_torch():
