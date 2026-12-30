@@ -134,6 +134,9 @@ def find_tokenizer_json(src: Path) -> Path | None:
 def build_shadow(src: Path, dst: Path) -> Path:
     if not src.is_dir():
         sys.exit(f"FATAL: {src} is not a directory")
+    resolved_dst = dst.resolve()
+    if resolved_dst.exists() and resolved_dst.samefile(src):
+        sys.exit("FATAL: shadow directory is the source bundle. Choose a different shadow root.")
     cfg_path = src / "config.json"
     if not cfg_path.exists():
         sys.exit(f"FATAL: {cfg_path} missing")
