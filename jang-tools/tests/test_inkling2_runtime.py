@@ -422,7 +422,8 @@ def test_mxfp8_native_op_differences_are_characterized():
     # GPU flushes fp32 subnormals: subnormal results AND the e8m0 code-0 scale
     # itself (2**-127 is subnormal, so every value in such a block becomes 0).
     tiny = (np.abs(want) < np.finfo(np.float32).tiny) | np.repeat(scales == 0, 32, axis=1)
-    for dev in (mx.cpu, mx.gpu):
+    devices = (mx.cpu, mx.gpu) if mx.is_available(mx.gpu) else (mx.cpu,)
+    for dev in devices:
         raw = np.array(mx.dequantize(mx.array(codes).view(mx.uint32), mx.array(scales),
                                      group_size=32, bits=8, mode="mxfp8", dtype=mx.float32,
                                      stream=dev))
