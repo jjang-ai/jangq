@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 
@@ -69,6 +70,17 @@ def plan_prune(profile_path: Path, ratio: float, adaptive: bool,
     sidecar_path = profile_path.with_suffix(".json")
     sidecar = json.loads(sidecar_path.read_text()) if sidecar_path.exists() else {}
 
+    # The profiler skips dense layers and may visit modules in reverse order.
+    names = sidecar.get("layer_names")
+    if not L or not isinstance(names, list) or len(names) != L:
+        raise ValueError("Expected one layer_names entry per routing profile row")
+    layer_ids = []
+    for name in names:
+        match = re.search(r"(?:^|\.)layers\.(\d+)(?:\.|$)", str(name))
+        if not match or int(match[1]) in layer_ids:
+            raise ValueError(f"Invalid or duplicate layer in layer_names: {name}")
+        layer_ids.append(int(match[1]))
+
     per_layer = []
     keep_count_total = 0
     for Li in range(L):
@@ -82,7 +94,11 @@ def plan_prune(profile_path: Path, ratio: float, adaptive: bool,
             local_ratio = ratio
         n_drop = int(round(E * local_ratio))
         n_keep = E - n_drop
-        n_keep = max(min_keep, min(max_keep, n_keep))
+        n_keep = min(E, max(min_keep, min(max_keep, n_keep)))
+        if n_keep < max(1, sidecar.get("topk", 1)):
+            raise ValueError("Keep at least as many experts as the router selects per token")
+        if per_layer and n_keep != per_layer[0]["n_keep"]:
+            raise ValueError("Pruning requires a uniform expert count. Try without --adaptive.")
         order = np.argsort(-s)  # highest score first
         keep_ids = sorted(order[:n_keep].tolist())
         drop_ids = sorted(order[n_keep:].tolist())
@@ -105,7 +121,7 @@ def plan_prune(profile_path: Path, ratio: float, adaptive: bool,
             plan[e] = target
 
         per_layer.append({
-            "layer": Li,
+            "layer": layer_ids[Li],
             "n_keep": n_keep,
             "n_drop": len(drop_ids),
             "keep": keep_ids,
@@ -120,6 +136,8 @@ def plan_prune(profile_path: Path, ratio: float, adaptive: bool,
     return {
         "n_layers": L,
         "n_experts_per_layer": E,
+        "n_keep_per_layer": n_keep,
+        "n_drop_per_layer": E - n_keep,
         "base_ratio": ratio,
         "adaptive": adaptive,
         "total_experts_kept": keep_count_total,
