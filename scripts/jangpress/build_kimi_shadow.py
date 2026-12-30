@@ -78,6 +78,7 @@ def patched_tokenizer_config(src: Path) -> dict | None:
     template = tok.get("chat_template")
     if (not template or "include" in template.lower()) and sidecar.exists():
         template = sidecar.read_text()
+        tok["chat_template"] = template
 
     if isinstance(template, str) and "thinking is defined" in template:
         alias = (
@@ -211,14 +212,20 @@ def build_shadow(src: Path, dst: Path) -> Path:
         skip.add("tokenizer.json")
         print(f"[shadow] linked tokenizer.json from {tokenizer_json}")
 
-    linked = 0
+    linked = set()
     for entry in src.iterdir():
         if entry.name in skip:
             continue
         target = dst / entry.name
         symlink_if_changed(target, entry)
-        linked += 1
-    print(f"[shadow] symlinked {linked} files/dirs from source bundle")
+        linked.add(entry.name)
+
+    # A previous bundle with the same name may have had a different shard layout.
+    for target in dst.iterdir():
+        if target.name.endswith((".safetensors", ".safetensors.index.json")):
+            if target.name not in linked and target.is_symlink():
+                target.unlink()
+    print(f"[shadow] symlinked {len(linked)} files/dirs from source bundle")
 
     return dst
 
