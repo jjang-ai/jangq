@@ -14,6 +14,7 @@ from typing import Any
 from .aligned_safetensors import _check_payload_ranges
 from .spec import JANG_CONFIG_FILENAME, JANG_INDEX_FILENAME, JANG_V2_INDEX_FILENAME
 from .._json_utils import read_json_object
+from ..ternary_packed import ternary_packed_modules
 
 # A module stored under the key's suffix can't be decoded without the listed ones
 _COMPANIONS = {
@@ -59,7 +60,8 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
     path = Path(path)
     problems: list[str] = []
     jang = read_json_object(path / JANG_CONFIG_FILENAME, purpose="JANG config")
-    read_json_object(path / "config.json", purpose="model config")
+    config = read_json_object(path / "config.json", purpose="model config")
+    quant = config.get("quantization") or {}
 
     # Loaders read every model*.safetensors, whether or not the index names it
     on_disk = {p.name for p in path.glob("model*.safetensors")}
@@ -86,6 +88,7 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
             problems.append(f"{len(shards)} shards but no {JANG_V2_INDEX_FILENAME}")
 
     where: dict[str, str] = {}
+    layouts = {}
     data_bytes = 0
     unread: set[str] = set()
     for shard in shards:
@@ -99,6 +102,9 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
         if twice:
             problems.append(f"{shard}: tensors already in another shard: {_listed(twice)}")
         where.update(dict.fromkeys(header, shard))
+        for key, tensor in header.items():
+            if key.endswith((".weight", ".scales", ".biases")):
+                layouts[key] = tensor["dtype"], tensor["shape"]
         data_bytes += sum(t["data_offsets"][1] - t["data_offsets"][0] for t in header.values())
 
     if weight_map is not None:
@@ -118,6 +124,47 @@ def check_v2_bundle(path: str | Path) -> tuple[dict[str, Any], list[str]]:
                 base = key[: -len(suffix)]
                 kinds[_KIND[suffix]] += 1
                 lacking += [base + s for s in needed if base + s not in known]
+    # Both v2 writers describe affine modules in config.json. A matching
+    # index alone cannot tell us that the stored groups fit the matrix.
+    ternary = ternary_packed_modules(jang)
+    for key, (dtype, shape) in layouts.items():
+        if not key.endswith(".weight") or not isinstance(quant, dict):
+            continue
+        base = key[:-7]
+        if base in ternary:
+            continue
+        scales, biases = base + ".scales", base + ".biases"
+        spec = quant.get(base, quant)
+        if not isinstance(spec, dict) or spec.get("mode", "affine") != "affine":
+            continue
+        if base not in quant:
+            # The global defaults also cover models with float passthrough
+            # weights and MX weights (byte scales without affine biases).
+            if "bits" not in spec or "group_size" not in spec:
+                continue
+            if biases not in known and (scales not in layouts or layouts[scales][0] == "U8"):
+                continue
+        if dtype != "U32":
+            problems.append(f"{key}: affine packed weight must be U32, found {dtype}")
+            continue
+        lacking.extend(k for k in (scales, biases) if k not in known)
+        if scales not in layouts or biases not in layouts:
+            continue
+        groups = layouts[scales][1]
+        bits = spec.get("storage_bits", spec.get("bits"))
+        size = spec.get("group_size")
+        fits = (bool(shape and groups) and shape[:-1] == groups[:-1] and groups == layouts[biases][1]
+                and isinstance(bits, int) and isinstance(size, int) and bits > 0 and size > 0)
+        if fits and base in quant:
+            fits = shape[-1] * 32 == groups[-1] * size * bits
+        elif fits:
+            # The loader works out the bits of a layer without its own entry
+            # from the shapes. Packs with mixed bits rely on that.
+            fits = any(shape[-1] * 32 == groups[-1] * g * b
+                       for g in (size, 32, 64, 128) for b in (2, 3, 4, 5, 6, 8))
+        if not fits:
+            problems.append(f"{base}: affine weights, scales and biases do not match "
+                            f"bits={bits}, group_size={size}")
     if lacking:
         problems.append(f"quantized modules without their companion tensors: {_listed(lacking)}")
 

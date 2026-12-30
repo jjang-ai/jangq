@@ -111,3 +111,76 @@ def test_damage_reports_only_the_damage(bundle):
     _delete_shard(bundle)
     _, problems = check_v2_bundle(bundle)
     assert len(problems) == 1
+
+
+@pytest.mark.parametrize("damage", ["scales", "biases", "shape", "group_size", "bits", "dtype",
+                                     "global_dtype", "global_shape"])
+def test_validate_affine_group_layout(tmp_path, damage):
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    base = "model.layers.0.mlp.up_proj"
+    (src / "config.json").write_text(json.dumps({"model_type": "llama", "hidden_size": 128}))
+    w = np.random.default_rng(0).standard_normal((64, 128)).astype(np.float16)
+    save_file({base + ".weight": w}, str(src / "model.safetensors"))
+    spec = {"mode": "affine", "bits": 4, "group_size": 64}
+    convert_model_janght(src, out, {"tensor_specs": {base + ".weight": spec}},
+                         device="cpu", shard_gib=1e-6)
+    if damage.startswith("global_"):
+        config = json.loads((out / "config.json").read_text())
+        del config["quantization"][base]
+        (out / "config.json").write_text(json.dumps(config))
+        damage = damage.removeprefix("global_")
+    assert check_v2_bundle(out)[1] == []
+
+    if damage in ("scales", "biases"):
+        _drop(out, "." + damage, from_index=True)
+    elif damage in ("shape", "dtype"):
+        key = base + (".scales" if damage == "shape" else ".weight")
+        shard = out / json.loads((out / INDEX).read_text())["weight_map"][key]
+        tensors = load_file(str(shard))
+        tensors[key] = (tensors[key][:, :1].copy() if damage == "shape"
+                        else np.ones(tensors[key].shape, np.float16))
+        save_file(tensors, str(shard))
+    else:
+        config = json.loads((out / "config.json").read_text())
+        config["quantization"][base][damage] //= 2
+        (out / "config.json").write_text(json.dumps(config))
+    result = _run("validate", out)
+    assert result.returncode == 1 and base in result.stdout, result.stdout
+
+
+def test_affine_defaults_leave_other_storage_alone(tmp_path):
+    from jang_tools.format.writer import write_jang_v2_model
+    from jang_tools.ternary_packed import STORAGE_NAME
+
+    manifest = {"ternary": {"storage": STORAGE_NAME, "bits": 2, "group_size": 128}}
+    tensors = {
+        "ternary.weight": np.zeros((8, 26), np.uint8),
+        "ternary.scales": np.ones((8, 1), np.float16),
+        "mx.weight": np.zeros((8, 16), np.uint32),
+        "mx.scales": np.ones((8, 4), np.uint8),
+        "norm.weight": np.ones(128, np.float16),
+    }
+    write_jang_v2_model(tmp_path, tensors, {}, {
+        "quantization": {"tensor_quantization_manifest": manifest},
+    })
+    assert check_v2_bundle(tmp_path)[1] == []
+
+
+@pytest.mark.parametrize("bits,group_size", [(8, 64), (6, 64), (2, 64), (4, 128), (3, 32)])
+def test_layers_may_differ_from_the_global_bits(tmp_path, bits, group_size):
+    # Published packs such as LFM2.5-8B-A1B-JANG_2L only store the global settings.
+    from jang_tools.format.writer import write_jang_v2_model
+
+    base = "model.layers.0.mlp.up_proj"
+    tensors = {
+        base + ".weight": np.zeros((8, 256 * bits // 32), np.uint32),
+        base + ".scales": np.ones((8, 256 // group_size), np.float16),
+        base + ".biases": np.zeros((8, 256 // group_size), np.float16),
+    }
+    write_jang_v2_model(tmp_path, tensors, {}, {"quantization": {}})
+    path = tmp_path / "config.json"
+    config = json.loads(path.read_text())
+    config["quantization"] = {"bits": 2, "group_size": 64}
+    path.write_text(json.dumps(config))
+    assert check_v2_bundle(tmp_path)[1] == []
