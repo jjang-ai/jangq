@@ -20,6 +20,18 @@ from .rotation import generate_random_signs, hadamard_rotate, hadamard_inverse
 from .pipeline import pack_bits, unpack_bits
 
 
+def infer_tq_width(packed_cols: int, bits: int, alignment: int = 32) -> int:
+    """Infer the aligned input width when no explicit width is stored.
+
+    Only the last word can contain padding. If no aligned width fits
+    that word, keep the full row instead of dropping a whole word.
+    """
+    per_word = 32 // bits
+    capacity = packed_cols * per_word
+    padding = capacity % alignment
+    return capacity - padding if padding < per_word else capacity
+
+
 class TurboQuantLinear(nn.Module):
     """Linear layer with MXTQ weight quantization."""
 
@@ -90,9 +102,9 @@ class TurboQuantSwitchLinear(nn.Module):
         results = []
         for e in expert_indices:
             packed_e = self.packed[e]
-            n_el = self.out_features * self.in_features
-            idx = unpack_bits(packed_e.reshape(-1), self.bits, n_el)
-            idx = idx.reshape(self.out_features, self.in_features)
+            row_width = packed_e.shape[-1] * (32 // self.bits)
+            idx = unpack_bits(packed_e, self.bits, self.out_features * row_width)
+            idx = idx.reshape(self.out_features, row_width)[:, :self.in_features]
             w = mx.take(self.codebook, idx.astype(mx.uint32))
             w = w * self.norms[e][:, None].astype(w.dtype)
             w = hadamard_inverse(w, self.signs)
@@ -104,9 +116,7 @@ class TurboQuantSwitchLinear(nn.Module):
         B, S, K = indices.shape[0], indices.shape[1], indices.shape[-1]
 
         # Dequant all needed experts
-        unique = mx.unique(indices.reshape(-1))
-        mx.eval(unique)
-        expert_list = unique.tolist()
+        expert_list = sorted(set(indices.reshape(-1).tolist()))
         expert_weights = {int(e): self._dequant_experts([int(e)])[0] for e in expert_list}
 
         # Compute output per expert assignment
@@ -156,18 +166,10 @@ def tq_quantize_weight(weight: np.ndarray, bits: int = 2, seed: int = 42) -> dic
     for b in boundaries:
         indices = indices + (w_normed > b).astype(mx.uint8)
 
-    # Vectorized pack — 117x faster than per-row loop.  Safe because all
-    # GLM/MiniMax/Qwen in_features are divisible by vals_per_u32 (32/bits):
-    # in_feat=6144/2048 and bits=2/3/4 → no per-row padding needed, so
-    # flattening before pack gives bit-identical output.  Verified on
-    # (2048, 6144) 2-bit: max abs diff 0 vs per-row; see
-    # `/tmp/pack_bits_vectorized_test.py`.
-    vals_per_u32 = 32 // bits
-    assert in_feat % vals_per_u32 == 0, (
-        f"tq_quantize_weight vectorized pack assumes in_feat "
-        f"({in_feat}) divisible by vals_per_u32 ({vals_per_u32}); "
-        f"fall back to per-row pack if this asserts."
-    )
+    # Each row starts on a word boundary. A 3-bit word holds ten codes.
+    pad = -in_feat % (32 // bits)
+    if pad:
+        indices = mx.pad(indices, [(0, 0), (0, pad)])
     packed = pack_bits(indices.reshape(-1), bits).reshape(out_feat, -1)
 
     mx.eval(packed, norms)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from jang_tools.turboquant.codebook import compute_codebook
 from jang_tools.turboquant.rotation import generate_random_signs, hadamard_inverse
+from jang_tools.turboquant.linear import infer_tq_width
 from jang_tools.turboquant.pipeline import unpack_bits
 
 AFFINE_GROUP_SIZE = 64
@@ -21,9 +22,10 @@ def _dequant_tq(packed, norms, bits, in_features, seed=42):
     cb = mx.array(compute_codebook(in_features, bits))
     signs = mx.array(generate_random_signs(in_features, seed=seed))
 
-    n_total = out_features * in_features
-    idx_flat = unpack_bits(packed.reshape(-1), bits, n_total)
-    w = mx.take(cb, idx_flat.astype(mx.uint32)).reshape(out_features, in_features)
+    row_width = packed.shape[-1] * (32 // bits)
+    idx = unpack_bits(packed, bits, out_features * row_width)
+    idx = idx.reshape(out_features, row_width)[:, :in_features]
+    w = mx.take(cb, idx.astype(mx.uint32))
     w = w * norms[:, None].astype(w.dtype)
     w = hadamard_inverse(w, signs)
     return w.astype(mx.float16)
@@ -104,11 +106,10 @@ def load_mxtq_model(model_path, skip_params_eval=False):
             else:
                 bits = 2
 
-            vals_per_u32 = 32 // bits
+            in_features = infer_tq_width(packed.shape[-1], bits, AFFINE_GROUP_SIZE)
 
             if packed.ndim == 3:
-                n_exp, out_feat, packed_cols = packed.shape
-                in_features = packed_cols * vals_per_u32
+                n_exp = packed.shape[0]
                 expert_ws = []
                 for e in range(n_exp):
                     w = _dequant_tq(packed[e], norms[e], bits, in_features, mxtq_seed)
@@ -119,8 +120,6 @@ def load_mxtq_model(model_path, skip_params_eval=False):
                 mx.synchronize()
                 del expert_ws
             else:
-                out_feat, packed_cols = packed.shape
-                in_features = packed_cols * vals_per_u32
                 dq = _dequant_tq(packed, norms, bits, in_features, mxtq_seed)
                 mx.synchronize()
 
