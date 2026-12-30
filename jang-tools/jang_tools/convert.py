@@ -35,6 +35,9 @@ from .mup_fold import MupFold
 from .zero_centered_norms import ZeroCenteredNormShift, mlx_lm_sanitize_would_shift
 
 
+_SHARD_FLUSH_BYTES = 500 * 1024 ** 2
+
+
 # ── Stale-artifact cleanup (M115, iter 39) ────────────────────────────
 # Re-converting into an existing output directory would leave v1
 # `.jang.safetensors` shards + `model.jang.index.json` alongside the v2
@@ -1404,6 +1407,9 @@ def convert_model(
 
     # v2 output: flat dict of tensor_name → numpy array (MLX format)
     v2_tensors = {}
+    # An interrupted conversion in the same Python process leaves its shard list behind.
+    for _name in ("_shard_idx", "_shard_map"):
+        convert_model.__dict__.pop(_name, None)
     # Buffer for per-expert 2D tensors that need stacking
     expert_buffer = {}  # (layer_prefix, wtype) → {expert_id: {weight, scales, biases}}
     passthrough = {}
@@ -1609,7 +1615,7 @@ def convert_model(
             del weights, gate_weights, up_weights, gate_qw, gate_scales, gate_biases, up_qw, up_scales, up_biases
 
             _buf_bytes = sum(arr.nbytes for arr in v2_tensors.values())
-            if _buf_bytes > 500 * 1024 ** 2:
+            if _buf_bytes > _SHARD_FLUSH_BYTES:
                 if not hasattr(convert_model, '_shard_idx'):
                     convert_model._shard_idx = 0
                     output_path.mkdir(parents=True, exist_ok=True)
@@ -1988,7 +1994,7 @@ def convert_model(
         # Incremental shard flush: write to disk when buffer exceeds 4 GB.
         # Prevents OOM on 744B+ models where v2_tensors would exceed RAM.
         _buf_bytes = sum(arr.nbytes for arr in v2_tensors.values())
-        if _buf_bytes > 500 * 1024 ** 2:  # 500 MB — aggressive flush for 744B+ models
+        if _buf_bytes > _SHARD_FLUSH_BYTES:  # 500 MB — aggressive flush for 744B+ models
             if not hasattr(convert_model, '_shard_idx'):
                 convert_model._shard_idx = 0
                 output_path.mkdir(parents=True, exist_ok=True)
