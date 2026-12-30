@@ -472,16 +472,24 @@ def detect_family(
                   "gate-less relu2 up_proj is the squaring amplifier (never drop to naive 2-bit affine).",
         )
 
-    # 4b. MiniCPM-V 4.7 / MiniCPM 5 (must precede Qwen3-Next because MiniCPM-V-4.7 wraps qwen3_5_moe_text)
+    # 4b. MiniCPM-o 5.5 / MiniCPM-V 4.7 / MiniCPM 5 (must precede Qwen3-Next because MiniCPM-V-4.7 / MiniCPM-o-5.5 wrap qwen3_5_moe_text)
     if (
-        any(k in (top_mt, txt_mt) for k in ("minicpm5", "minicpmv4_7", "minicpm_v4_7", "minicpmv5"))
-        or any(k in archs for k in ("minicpm5", "minicpmv4_7", "minicpmv5"))
+        any(k in (top_mt, txt_mt) for k in ("minicpm5", "minicpmv4_7", "minicpm_v4_7", "minicpmv5", "minicpmo", "minicpm_o", "minicpm-o", "minicpmo5_5"))
+        or any(k in archs for k in ("minicpm5", "minicpmv4_7", "minicpmv5", "minicpmo"))
     ):
         has_gdn_mc = bool(_cfg_get(config, "layer_types", "linear_num_value_heads", default=None))
+        is_omni_mc = bool(has_audio or "minicpmo" in (top_mt + txt_mt + archs) or "minicpm_o" in (top_mt + txt_mt))
+        mc_role_mins = {"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0}
+        if is_omni_mc:
+            mc_role_mins["audio"] = 6.0
         return FamilySpec(
-            family="minicpm5",
-            display_name="MiniCPM-V 4.7 / MiniCPM 5 (VL + Hybrid / Dense)",
-            model_type=top_mt or txt_mt or "minicpm5",
+            family="minicpmo" if is_omni_mc else "minicpm5",
+            display_name=(
+                "MiniCPM-o 5.5 (Omnimodal Hybrid GDN + MoE + VL/Audio)"
+                if is_omni_mc
+                else "MiniCPM-V 4.7 / MiniCPM 5 (VL + Hybrid / Dense)"
+            ),
+            model_type=top_mt or txt_mt or ("minicpmo" if is_omni_mc else "minicpm5"),
             is_moe=num_experts > 1,
             is_hybrid_ssm_or_linear=has_gdn_mc,
             has_vision=has_vision,
@@ -492,7 +500,7 @@ def detect_family(
             supports_up_down_fold=True,
             native_fp4_source=native_fp4,
             native_fp8_trunk=native_fp8,
-            role_min_bits={"router": 8.0, "lm_head": 6.0, "embed": 6.0, "attn_o": 6.0, "shared_expert": 6.0, "vision": 6.0},
+            role_min_bits=mc_role_mins,
             num_layers=num_layers,
             hidden_size=hidden_size,
             intermediate_size=inter_size,
@@ -500,7 +508,12 @@ def detect_family(
             num_experts=num_experts,
             num_experts_per_tok=top_k,
             vocab_size=vocab_size,
-            notes="MiniCPM-V 4.7 / MiniCPM 5: protected vision/router/attention + optional DSpark drafter.",
+            notes=(
+                "MiniCPM-o 5.5: hybrid GDN/GQA MoE + NaViT SigLIP (vpm/merger) + Whisper-Medium (apm/audio_projection_layer) "
+                "+ BF16 TTS stack + optional DSpark drafter."
+                if is_omni_mc
+                else "MiniCPM-V 4.7 / MiniCPM 5: protected vision/router/attention + optional DSpark drafter."
+            ),
         )
 
     # 5. Qwen3.5 / 3.6 / 3.8 MoE & Qwen3-Next (Hybrid GDN + Full Attention + MoE)
@@ -1175,7 +1188,8 @@ SUPPORTED_FAMILIES: tuple[dict[str, str], ...] = (
     {"family": "k2_horizon", "models": "K2-Horizon (IFM Dense)", "modes": "JANG, JANGH, JANGHT"},
     {"family": "dots3", "models": "Dots-3 / Dots3-Note", "modes": "JANG, JANGH, JANGHT"},
     {"family": "ergo", "models": "Amazon Ergo (+ DSpark)", "modes": "JANG, JANGH, JANGHT"},
-    {"family": "minicpm5", "models": "MiniCPM 5 (Dense / VL)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "minicpmo", "models": "MiniCPM-o 5.5 (Omnimodal Hybrid GDN+MoE + VL/Audio + DSpark)", "modes": "JANG, JANGH, JANGHT"},
+    {"family": "minicpm5", "models": "MiniCPM-V 4.7 / MiniCPM 5 (VL / Dense)", "modes": "JANG, JANGH, JANGHT"},
     {"family": "generic_moe", "models": "Mixtral, DBRX, Generic MoE", "modes": "JANG, JANGH, JANGHT"},
     {"family": "generic_dense", "models": "Llama, Mistral, Phi, Bonsai, Nanbeige, Generic Dense", "modes": "JANG, JANGH, JANGHT"},
 )
@@ -1210,6 +1224,14 @@ def classify_tensor_role(
         return "mla_latent", layer_idx
     if ".ngram_embedding." in nl or ".ple_embedding." in nl or "engram." in nl:
         return "ple_table", layer_idx
+    if nl.startswith("tts.") or ".tts." in nl:
+        return "audio", layer_idx
+    if nl.startswith("vpm.vit_merger.") or nl.startswith("merger.") or nl.startswith("audio_projection_layer."):
+        return "vision_aligner", layer_idx
+    if nl.startswith("vpm."):
+        return "vision", layer_idx
+    if nl.startswith("apm.") or ".apm." in nl:
+        return "audio", layer_idx
     if nl.startswith("vit.perceive.") or ".vit.perceive." in nl:
         return "vision_aligner", layer_idx
     if nl.startswith("vit.") or ".vit." in nl:

@@ -146,10 +146,12 @@ FAMILY_MAP: dict[str, tuple[str, str, str, bool, str]] = {
     "dots3_note":       ("dots3",          "dots3",       "dots",     False, "kv"),
     # Amazon Ergo — <ctrl1>...</ctrl2> reasoning + ergo tool parser
     "ergo":             ("ergo",           "ergo",        "ergo",     True,  "kv"),
-    # MiniCPM-V 4.7 / MiniCPM 5
+    # MiniCPM-o 5.5 / MiniCPM-V 4.7 / MiniCPM 5
     "minicpm5":         ("minicpm5",       "qwen3",       "minicpm5", False, "kv"),
     "minicpmv4_7":      ("minicpm_v4_7",   "qwen3",       "qwen",     True,  "hybrid"),
     "minicpm_v4_7":     ("minicpm_v4_7",   "qwen3",       "qwen",     True,  "hybrid"),
+    "minicpmo":         ("minicpm_o",      "qwen3",       "qwen",     True,  "hybrid"),
+    "minicpm_o":        ("minicpm_o",      "qwen3",       "qwen",     True,  "hybrid"),
     # Ripple / Ricursive & GPT-OSS
     "ricursive":        ("ricursive",      "qwen3",       "hermes",   False, "kv"),
     "gpt_oss":          ("gpt_oss",        "openai_gptoss", "glm47",  False, "kv"),
