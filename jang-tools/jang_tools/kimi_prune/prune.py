@@ -35,6 +35,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from jang_tools.expert_config import set_pruned_expert_count
 from safetensors import safe_open
 from safetensors.torch import save_file
 
@@ -214,12 +215,7 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
 
     # Update config.json
     src_cfg = json.loads((src / "config.json").read_text())
-    txt = src_cfg.get("text_config", src_cfg)
-    txt["n_routed_experts"] = n_keep
-    if "text_config" in src_cfg:
-        src_cfg["text_config"] = txt
-    else:
-        src_cfg = txt
+    set_pruned_expert_count(src_cfg, n_keep, key="n_routed_experts")
     with (dst / "config.json").open("w") as f:
         json.dump(src_cfg, f, indent=2)
     print(f"[prune] config.json updated: n_routed_experts = {n_keep}", flush=True)
