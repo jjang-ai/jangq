@@ -35,7 +35,7 @@ jang affine /path/to/Muse-Glimmer-1.5-30B --target-bpw 4.5 --smoothquant-stats s
 jang convert /path/to/model --profile JANG_4M --output /path/to/model-JANG_4M
 
 # Inspect bundle metadata, audit Apple Silicon Mac INT8 NAX prefill readiness, or align shards to 16 KiB APFS
-jang info /path/to/model-JANG_4M
+jang inspect /path/to/model-JANG_4M
 jang audit-int8 /path/to/model-JANG_4M
 jang align /path/to/model-JANG_4M
 ```

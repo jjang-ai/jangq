@@ -128,12 +128,12 @@ pip install -e "jang-tools[all]"
 # Automatic mixed-precision conversion (recommended profiles: JANG_2L, JANG_3M, JANG_4M, JANG_6M)
 jang convert /path/to/source-model --profile JANG_4M --output /path/to/output-JANG_4M
 
-# With activation-aware calibration (AWQ + imatrix)
+# Optionally export a weight-only importance matrix for separate analysis.
+# Profile conversions read the source weights directly.
 jang calibrate /path/to/source-model --output calib.safetensors
-jang convert /path/to/source-model --profile JANG_2L --imatrix calib.safetensors --output /path/to/output-JANG_2L
 
-# Inspect any bundle's actual per-tensor bit widths and metadata
-jang info /path/to/output-JANG_4M
+# Inspect the bundle format, tensor counts and size
+jang inspect /path/to/output-JANG_4M
 ```
 
 ### Run the Unified JANG / JANGH / JANGHT Pipeline (All Model Families, Apple Silicon & NVIDIA CUDA)
