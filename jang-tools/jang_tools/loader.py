@@ -1379,6 +1379,10 @@ def _repack_jang_to_mlx(
         handle = safe_open(sf_str, framework="numpy")
         shard_handles[sf_str] = handle
         for key in handle.keys():
+            if index_path:
+                owner = index["weight_map"].get(key)
+                if owner is not None and model_path / owner != sf:
+                    raise ValueError(f"{key} in {sf.name} belongs to {owner}")
             tensor_to_shard[key] = sf_str
             all_tensor_names.append(key)
 

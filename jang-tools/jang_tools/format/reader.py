@@ -199,6 +199,10 @@ def load_jang_model(path: str | Path) -> JANGModel:
                 raise ValueError(f"Invalid shard path in index: {shard_file}")
             shard_path = path / shard_file
             shard_tensors = load_file(str(shard_path))
+            for key in shard_tensors:
+                owner = index["weight_map"].get(key)
+                if owner is not None and path / owner != shard_path:
+                    raise ValueError(f"{key} in {shard_file} belongs to {owner}")
             tensors.update(shard_tensors)
         missing = index["weight_map"].keys() - tensors.keys()
         if missing:
