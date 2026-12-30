@@ -14,7 +14,7 @@ Per source shard, walk tensors:
     dense layer 0): passthrough unchanged
 
 Config.json: update text_config.n_routed_experts = n_keep.
-Shards: same count, same structure, fewer expert tensor keys.
+Shards: keep the original filenames and rebuild the index for the surviving tensors.
 
 Usage:
   python -m jang_tools.kimi_prune.prune \\
@@ -100,6 +100,10 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
     print(f"[prune] {len(shards)} shards, {n_keep}/{n_exp} experts kept/layer "
           f"({(1-n_keep/n_exp)*100:.0f}% pruned)", flush=True)
 
+    index_name = "model.safetensors.index.json"
+    indexed = (src / index_name).is_file()
+    weight_map: dict[str, str] = {}
+    tensor_bytes = 0
     stats = PruneStats()
     t0 = time.time()
 
@@ -168,9 +172,22 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
                 stats.passthrough += 1
 
         dst_shard = dst / sp.name
+        if indexed:
+            # A shard containing only dropped experts has no entry in the new index.
+            # An earlier run into the same folder may have left one of this name.
+            if not out:
+                dst_shard.unlink(missing_ok=True)
+                continue
+            weight_map.update(dict.fromkeys(out, sp.name))
+            tensor_bytes += sum(t.nbytes for t in out.values())
         save_file(out, str(dst_shard))
         print(f"  shard {shard_i+1}/{len(shards)}  {sp.name}  "
               f"({len(out)} tensors  {time.time()-t0:.0f}s total)", flush=True)
+
+    if indexed:
+        index = {"metadata": {"total_size": tensor_bytes}, "weight_map": weight_map}
+        with (dst / index_name).open("w") as f:
+            json.dump(index, f, indent=2)
 
     # Update config.json
     src_cfg = json.loads((src / "config.json").read_text())
@@ -188,7 +205,7 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
     copied = 0
     for p in src.iterdir():
         if p.is_file() and not p.name.endswith(".safetensors") \
-                and p.name != "config.json":
+                and p.name not in ("config.json", index_name):
             shutil.copy2(p, dst / p.name)
             copied += 1
     print(f"[prune] copied {copied} aux files", flush=True)
