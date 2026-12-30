@@ -81,9 +81,13 @@ def generate_dn(model, tokenizer, mtp, prompt_ids, max_tokens=128, depth=2):
         drafts = []
         mtp_off = mtp_cache[0].offset
         d_h, d_tok = h_last, tok
-        for _ in range(n_draft):
+        for _ in range(min(n_draft, max_tokens - len(out))):
             d_h = mtp(embed(mx.array([[d_tok]])), d_h, cache=mtp_cache[0])
             d_tok = _greedy(model.lm_head(d_h))
+            # Leave EOS to the target prediction. Like D1, never feed it
+            # (or any token beyond the reply limit) into the target cache.
+            if d_tok in eos:
+                break
             drafts.append(d_tok)
         # Speculative MTP-cache entries are NOT real sequence positions.
         # Roll back unconditionally — including on full acceptance.
@@ -169,7 +173,7 @@ def compare(bundle: str, prompt: str = "Explain what a Mamba state space model i
     print(f"  speedup: {dt1/max(dt2,1e-9):.2f}x")
 
     n = min(len(ref), len(spec))
-    identical = ref[:n] == spec[:n]
+    identical = ref == spec
     print(f"  TOKEN-IDENTICAL to D1: {identical}")
     if not identical:
         for i in range(n):
