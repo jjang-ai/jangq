@@ -147,12 +147,7 @@ class LagunaAttention(nn.Module):
         k = self.k_norm(k).transpose(0, 2, 1, 3)
         v = v.transpose(0, 2, 1, 3)
 
-        offset = 0
-        if cache is not None and hasattr(cache, "offset"):
-            try:
-                offset = int(cache.offset)
-            except (AttributeError, TypeError, ValueError, OverflowError):
-                offset = 0
+        offset = getattr(cache, "offset", 0)
 
         q = self._rope(q, offset)
         k = self._rope(k, offset)
@@ -369,7 +364,7 @@ class LagunaForCausalLM(nn.Module):
         # its OWN layer type so offsets line up.
         full_mask = None
         sliding_mask = None
-        if T > 1:
+        if T > 1 or hasattr(caches[0], "left_padding"):
             lt = self.cfg.layer_types
             full_idx = next((i for i, t in enumerate(lt) if t == "full_attention"), None)
             swa_idx = next((i for i, t in enumerate(lt) if t == "sliding_attention"), None)
@@ -378,8 +373,17 @@ class LagunaForCausalLM(nn.Module):
                 if full_idx is not None:
                     full_mask = create_attention_mask(h, caches[full_idx])
                 if swa_idx is not None:
-                    sliding_mask = create_attention_mask(
-                        h, caches[swa_idx], window_size=self.cfg.sliding_window)
+                    swa = caches[swa_idx]
+                    window = self.cfg.sliding_window
+                    if T > 1 and getattr(swa, "rotated", False):
+                        # A batched ring is put back in time order before appending
+                        # a turn. Its oldest slot is dropped, even mid-rotation.
+                        from mlx_lm.models.base import create_causal_mask
+                        sliding_mask = create_causal_mask(
+                            T, offset=window - 1, window_size=window,
+                            left_padding=swa.left_padding - 1)
+                    else:
+                        sliding_mask = create_attention_mask(h, swa, window_size=window)
             except Exception:
                 causal = mx.triu(mx.full((T, T), -mx.inf, dtype=h.dtype), k=1)
                 full_mask = causal
