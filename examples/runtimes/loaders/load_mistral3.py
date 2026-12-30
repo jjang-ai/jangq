@@ -47,7 +47,7 @@ def load_mistral3_model(model_path: str | Path) -> Tuple[Any, Any]:
 
     Raises:
         ImportError: if `jang_tools.mistral3` is missing. Surface to
-            the user as "install jang-tools >= the release that ships
+            the user as "install jang >= the release that ships
             mistral3/".
     """
     try:
@@ -56,7 +56,7 @@ def load_mistral3_model(model_path: str | Path) -> Tuple[Any, Any]:
         raise ImportError(
             "Mistral-Medium-3.5 bundle detected (model_type=mistral3 + "
             "text_config.model_type=ministral3) but `jang_tools.mistral3` "
-            "is missing. Install with `pip install -U jang-tools>=2.5.0` "
+            "is missing. Install with `pip install -U 'jang[mlx]>=2.5.0'` "
             "(must include the mistral3/ submodule). Original error: " + str(e)
         )
 
