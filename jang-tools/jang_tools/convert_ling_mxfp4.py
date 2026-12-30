@@ -234,6 +234,9 @@ try:
         """Load a bf16 tensor as float32 numpy array."""
         try:
             with safe_open(str(sf_path), framework="numpy") as f:
+                if shape is None:
+                    # The raw BF16 fallback needs the expert's matrix dimensions.
+                    shape = f.get_slice(key).get_shape()
                 arr = f.get_tensor(key)
             if not isinstance(arr, np.ndarray):
                 arr = np.array(arr)
