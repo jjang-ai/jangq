@@ -1032,9 +1032,14 @@ def _get_v2_weight_files(path: Path) -> list[Path]:
         return [path / sf for sf in sorted(by_file)]
 
     # Fallback: glob for standard safetensors
+    from .format.v2_check import _missing_shards
+
     files = sorted(path.glob("model-*.safetensors"))
     if not files:
         files = sorted(path.glob("*.safetensors"))
+    problem = _missing_shards([f.name for f in files])
+    if problem:
+        raise ValueError(problem)
     return files
 
 
