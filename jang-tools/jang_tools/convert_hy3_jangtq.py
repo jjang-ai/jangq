@@ -35,7 +35,7 @@ import numpy as np
 import mlx.core as mx
 from tqdm import tqdm
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 _ap = argparse.ArgumentParser(add_help=False)
 _ap.add_argument("--progress", choices=["json", "off"], default="off")

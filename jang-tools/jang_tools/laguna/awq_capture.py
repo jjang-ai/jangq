@@ -182,7 +182,7 @@ def main(argv=None) -> None:
         print(f"  L{li:2d} {'dense' if li == 0 else 'moe':5s} "
               f"resid_max={res:8.2f}  {time.time() - tl:5.1f}s", flush=True)
 
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
     meta = {"batch": str(B), "seq_len": str(T), "calib": str(args.calib),
             "model": str(src), "n_sample": str(args.n_sample)}
     save_file(out, str(args.out.expanduser()), metadata=meta)

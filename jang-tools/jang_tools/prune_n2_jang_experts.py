@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 
 SWITCH_RE = re.compile(

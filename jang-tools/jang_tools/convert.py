@@ -1625,7 +1625,7 @@ def convert_model(
                 convert_model._shard_idx += 1
                 _shard_name = f"model-{convert_model._shard_idx:05d}-of-NNNNN.safetensors"
                 _shard_path = output_path / _shard_name
-                from safetensors.numpy import save_file as _save_shard
+                from jang_tools.numpy_save import save_file as _save_shard
                 from .format.aligned_safetensors import rewrite_aligned_safetensors
                 _save_shard(v2_tensors, str(_shard_path), metadata={"format": "mlx"})
                 rewrite_aligned_safetensors(_shard_path, page_align=page_align)
@@ -2004,7 +2004,7 @@ def convert_model(
             convert_model._shard_idx += 1
             _shard_name = f"model-{convert_model._shard_idx:05d}-of-NNNNN.safetensors"
             _shard_path = output_path / _shard_name
-            from safetensors.numpy import save_file as _save_shard
+            from jang_tools.numpy_save import save_file as _save_shard
             from .format.aligned_safetensors import rewrite_aligned_safetensors
             _save_shard(v2_tensors, str(_shard_path), metadata={"format": "mlx"})
             rewrite_aligned_safetensors(_shard_path, page_align=page_align)

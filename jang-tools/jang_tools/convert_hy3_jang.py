@@ -268,7 +268,7 @@ class _ShardedWriter:
     def flush(self) -> None:
         if not self.tensors:
             return
-        from safetensors.numpy import save_file
+        from jang_tools.numpy_save import save_file
 
         fn = self._ph(self.idx + 1)
         save_file(self.tensors, str(self.out / fn))

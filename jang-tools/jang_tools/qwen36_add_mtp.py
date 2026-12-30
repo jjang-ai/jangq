@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import mlx.core as mx
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 import numpy as np
 
 

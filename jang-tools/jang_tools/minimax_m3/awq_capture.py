@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from .layer_forward import (M3Cfg, gemma_rms_norm, gqa_attention, swigluoai,
                             moe_forward_observe, precompute_rope)

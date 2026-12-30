@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from safetensors.numpy import save_file as sf_save_np
+from jang_tools.numpy_save import save_file as sf_save_np
 
 from jang_tools.dsv4.weight_loader import ShardIndex
 

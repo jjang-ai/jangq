@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 
 import numpy as np
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from .spec import (
     FORMAT_NAME,

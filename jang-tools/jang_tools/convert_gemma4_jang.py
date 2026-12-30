@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 import mlx.core as mx
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from jang_tools.capabilities import build_capabilities, verify_directory
 from jang_tools.convert import _remove_stale_jang_artifacts

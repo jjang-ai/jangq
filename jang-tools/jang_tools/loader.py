@@ -2206,7 +2206,7 @@ def upgrade_v1_to_v2(model_path: str | Path) -> None:
         print(f"  Repacked {len(all_tensors)} tensors to MLX-native format")
 
         # Write v2 safetensors
-        from safetensors.numpy import save_file
+        from jang_tools.numpy_save import save_file
 
         # Shard into ~5 GB files
         max_shard = 5 * 1024 ** 3

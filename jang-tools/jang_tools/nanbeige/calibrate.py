@@ -492,7 +492,7 @@ def main(argv: list[str]) -> int:
         stats[f"{key}.absmax"] = _ABSMAX[path].astype(np.float32)
         stats[f"{key}.rows"] = np.array([n], dtype=np.float32)
 
-    from safetensors.numpy import save_file
+    from jang_tools.numpy_save import save_file
 
     save_file(stats, str(out / "stats.safetensors"))
 

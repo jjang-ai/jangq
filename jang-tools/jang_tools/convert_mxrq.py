@@ -13,7 +13,7 @@ import mlx.core as mx
 from pathlib import Path
 from tqdm import tqdm
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from jang_tools.fp8 import load_fp8_tensor
 from jang_tools.calibrate import _load_bf16_tensor

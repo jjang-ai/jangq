@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from safetensors.torch import save_file as save_torch_file
 
 FULL_H_SUFFIXES = (
     "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
@@ -223,9 +224,12 @@ def patch_expert_class():
     print("[experts] vectorized class-level forward installed", flush=True)
 
 
-def save_stats(out_dir: Path):
-    from safetensors.numpy import save_file
+def save_file(arrays, path):
+    # Without jang_tools.numpy_save, because this file is also copied to machines without the package.
+    save_torch_file({k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in arrays.items()}, path)
 
+
+def save_stats(out_dir: Path):
     diag_out = {}
     for k, v in STATS.diag.items():
         diag_out[k + ".diag"] = (v.cpu().numpy() / max(STATS.rows[k], 1)).astype(np.float32)

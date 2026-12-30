@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import mlx.core as mx
 from mlx.core import eval as _mx_force_compute
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from jang_tools.load_jangtq import load_jangtq_model
 from jang_tools.module_hooks import watch_module_calls

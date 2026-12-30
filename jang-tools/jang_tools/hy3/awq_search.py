@@ -118,7 +118,8 @@ def main(argv=None) -> None:
     ap.add_argument("--clip-max", type=float, default=8.0)
     args = ap.parse_args(argv)
 
-    from safetensors.numpy import load_file, save_file
+    from safetensors.numpy import load_file
+    from jang_tools.numpy_save import save_file
 
     src = args.model
     cfg = json.loads((src / "config.json").read_text())

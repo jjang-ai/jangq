@@ -68,7 +68,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 from safetensors import safe_open
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 from .allocate import allocate_bits_profile_compact
 

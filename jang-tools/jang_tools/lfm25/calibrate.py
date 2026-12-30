@@ -37,7 +37,7 @@ from pathlib import Path
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
-from safetensors.numpy import save_file
+from jang_tools.numpy_save import save_file
 
 # Canonical JANG calibration mix (per JANG contract).
 from jang_tools.awq_capture_jang import _CALIB_PROMPTS
