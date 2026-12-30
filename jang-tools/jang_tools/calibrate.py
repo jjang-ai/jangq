@@ -218,14 +218,8 @@ def calibrate_from_weights(
                 # Compute per-block importance scores
                 flat = tensor.reshape(-1).astype(np.float32)
                 n_weights_tensor = len(flat)
-                n_blocks = (n_weights_tensor + block_size - 1) // block_size
-
-                # Pad to multiple of block_size
-                pad = n_blocks * block_size - n_weights_tensor
-                if pad > 0:
-                    flat = np.concatenate([flat, np.zeros(pad, dtype=np.float32)])
-
-                blocks = flat.reshape(n_blocks, block_size)
+                full, tail = divmod(n_weights_tensor, block_size)
+                blocks = flat[:full * block_size].reshape(full, block_size)
 
                 # Weight-based importance metrics
                 block_variance = np.var(blocks, axis=1)   # information content
@@ -235,6 +229,11 @@ def calibrate_from_weights(
                 # Combined score: variance * range * magnitude
                 # This captures blocks that are both high-information and high-magnitude
                 raw_score = block_variance * block_range * block_magnitude
+                if tail:
+                    # Zero padding would change all three statistics before normalization.
+                    last = flat[-tail:]
+                    score = np.var(last) * np.ptp(last) * np.mean(np.abs(last))
+                    raw_score = np.append(raw_score, score)
 
                 # Normalize raw scores to [0, 1] within this tensor,
                 # then scale by architecture importance weight so cross-tensor
@@ -253,7 +252,7 @@ def calibrate_from_weights(
 
                 importance_data[f"{base_name}{IMPORTANCE_SUFFIX}"] = importance.astype(np.float32)
 
-                total_blocks += n_blocks
+                total_blocks += len(raw_score)
                 total_weights += n_weights_tensor
 
     print(f"\n  Calibrated {len(importance_data)} tensors")
