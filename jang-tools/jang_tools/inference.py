@@ -171,6 +171,7 @@ def _generate_vl(
     image_path: str | None,
     video_path: str | None,
     *,
+    temperature: float = 0.0,
     enable_thinking: bool = True,
 ) -> dict:
     """Generate for a VL model using mlx_vlm.
@@ -186,6 +187,7 @@ def _generate_vl(
     to True preserves the existing always-thinking behavior when the user
     hasn't ticked the toggle.
     """
+    from inspect import signature
     from mlx_vlm import generate
     t0 = time.time()
 
@@ -222,6 +224,13 @@ def _generate_vl(
         "prompt": prompt_for_generate,
         "max_tokens": max_tokens,
     }
+    # Early mlx-vlm releases forwarded "temp" to utils.generate_step.
+    try:
+        from mlx_vlm.utils import generate_step
+    except ImportError:
+        generate_step = None
+    legacy = generate_step is not None and "temp" in signature(generate_step).parameters
+    kwargs["temp" if legacy else "temperature"] = temperature
     if image_path:
         from PIL import Image
         kwargs["image"] = Image.open(image_path)
@@ -251,7 +260,7 @@ def cmd_inference(args) -> None:
             load_s = time.time() - t_load
             result = _generate_vl(
                 model, processor, args.prompt, args.max_tokens,
-                args.image, args.video,
+                args.image, args.video, temperature=args.temperature,
                 enable_thinking=not args.no_thinking,
             )
         else:

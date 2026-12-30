@@ -250,7 +250,8 @@ def _capture_vl_generate(monkeypatch):
     can inspect for the prompt that the VL helper would have passed through."""
     captured: dict = {}
 
-    def fake_generate(*, model, processor, prompt, max_tokens, **_ignored):
+    def fake_generate(*, model, processor, prompt, max_tokens, **options):
+        captured.update(options)
         captured["prompt"] = prompt
         captured["max_tokens"] = max_tokens
         return "fake-vl-output"
@@ -264,6 +265,47 @@ def _capture_vl_generate(monkeypatch):
         monkeypatch.setitem(_sys.modules, "mlx_vlm", mod)
     monkeypatch.setattr(mod, "generate", fake_generate, raising=False)
     return captured
+
+
+def test_vl_cli_passes_temperature_with_media(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from jang_tools import __main__ as cli, inference
+
+    (tmp_path / "preprocessor_config.json").write_text("{}")
+    monkeypatch.setattr(inference, "_load_vlm", lambda path: (object(), object()))
+    monkeypatch.setitem(sys.modules, "PIL", SimpleNamespace(Image=SimpleNamespace(open=Path)))
+    captured = _capture_vl_generate(monkeypatch)
+    for media, options, expected in [
+        (["--image", "frame.png"], ["--temperature", "0.7"], 0.7),
+        (["--video", "clip.mp4"], ["--temperature", "0.25"], 0.25),
+        (["--image", "frame.png", "--video", "clip.mp4"], [], 0.0),
+    ]:
+        captured.clear()
+        monkeypatch.setattr(sys, "argv", [
+            "jang", "inference", "--model", str(tmp_path), "--prompt", "describe",
+            "--max-tokens", "150", "--json", *media, *options,
+        ])
+        cli.main()
+        assert json.loads(capsys.readouterr().out)["text"] == "fake-vl-output"
+        assert captured.get("temperature") == expected
+        assert captured["max_tokens"] == 150
+        if "--image" in media:
+            assert captured["image"] == Path("frame.png")
+        if "--video" in media:
+            assert captured["video"] == "clip.mp4"
+
+
+def test_vl_legacy_temperature_keyword(monkeypatch):
+    from types import SimpleNamespace
+    from jang_tools.inference import _generate_vl
+
+    captured = _capture_vl_generate(monkeypatch)
+    # Early mlx-vlm releases passed the extra options to utils.generate_step.
+    monkeypatch.setitem(sys.modules, "mlx_vlm.utils",
+                        SimpleNamespace(generate_step=lambda temp=0.0: None))
+    _generate_vl(object(), object(), "describe", 32, None, None, temperature=0.7)
+    assert captured["temp"] == 0.7
+    assert "temperature" not in captured
 
 
 def test_vl_generate_preserves_raw_prompt_when_thinking_on(monkeypatch):
