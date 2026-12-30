@@ -153,7 +153,6 @@ jang janght /path/to/Qwen4-35B-A3B --target-bpw 2.3 -o /path/to/Qwen4-35B-A3B-JA
 # Stream-convert to JANGH (H32 odd-cubic + unit-gain) or JANG Affine (MSE-Clip+LS / Mismatch-GPTQ + Mac INT8 NAX prefill opt)
 jang jangh /path/to/Muse-Glimmer-1.5-30B --bits 2 -o /path/to/Muse-Glimmer-1.5-30B-JANGH2
 jang affine /path/to/Muse-Glimmer-1.5-30B --target-bpw 4.5 \
-  --smoothquant-stats stats.safetensors \
   -o /path/to/Muse-Glimmer-1.5-30B-JANG4.5
 
 # Audit any bundle for Apple Silicon Mac INT8 NAX prefill readiness (Stage-1 crest, tile alignment, INT8 vs FP32 L2 parity)

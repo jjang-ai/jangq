@@ -87,6 +87,23 @@ def test_cli_writes_file(dense_model_dir, tmp_path):
 # Iter 28: M91 — CLI emits skeleton-warning note on stderr
 # ────────────────────────────────────────────────────────────────────
 
+def test_user_guide_writes_card_in_model_folder(dense_model_dir, tmp_path, monkeypatch):
+    import shlex
+    from jang_tools import __main__ as cli
+
+    guide = Path(__file__).resolve().parents[2] / "README-USER.md"
+    command = next(line for line in guide.read_text().splitlines()
+                   if line.startswith("python -m jang_tools modelcard "))
+    monkeypatch.chdir(tmp_path)
+    local_readme = tmp_path / "README.md"
+    local_readme.write_text("Project notes")
+    args = [arg.replace("/path/to/output", str(dense_model_dir)) for arg in shlex.split(command)]
+    monkeypatch.setattr(sys, "argv", args[2:])
+    cli.main()
+    assert local_readme.read_text() == "Project notes"
+    assert (dense_model_dir / "README.md").read_text().startswith("---")
+
+
 def test_cli_emits_skeleton_warning_to_stderr(dense_model_dir):
     """M91: the auto-generated card is a skeleton; publishing without MMLU
     scores, JANG-vs-MLX comparison, and Korean section violates

@@ -40,7 +40,7 @@ Supported bit widths: `2, 3, 4, 5, 6, 8` (plus `1`-bit via `jang_affine_storage`
 
 - **Hadamard-rotated affine** (`examples/runtimes/jang_affine/jang_hadamard.py`): Applies a fast Walsh-Hadamard transform along the input dimension before MLX affine quantization, spreading activation outliers across channels without changing the packed `weight`/`scales`/`biases` layout. Declared via `jang_config.json["hadamard"]`.
 - **1-bit affine storage** (`examples/runtimes/jang_affine/jang_affine_storage.py`): Stores 1-bit affine weights in packed `uint32` tensors with per-group `scales` and `biases`.
-- **2-bit ternary packed (`PTQ1_0`)** (`examples/runtimes/jang_affine/jang_ternary_packed.py`, `jang_tools/ternary_packed.py`): Packs ternary weights `{-1, 0, +1}` into 2-bit lanes (`storage: "ternary_packed_2b"`) with per-group scales.
+- **2-bit ternary packed (`PTQ1_0`)** (`examples/runtimes/jang_affine/jang_ternary_packed.py`, `jang_tools/ternary_packed.py`): Packs ternary weights `{-1, 0, +1}` into 2-bit lanes (`storage: "ternary_packed_26b"`) with per-group scales.
 
 ### 2.3 JANGTQ (TurboQuant)
 

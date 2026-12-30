@@ -29,7 +29,7 @@ jang plan /path/to/DeepSeek-V4.1-Flash --target-bpw 1.5 --v2-fractional --cuda-t
 # Stream-convert to 16 KiB-aligned JANGHT, JANGH, or JANG Affine (Mac INT8 NAX prefill opt enabled by default)
 jang janght /path/to/Qwen4-35B-A3B --target-bpw 2.3 -o /path/to/Qwen4-35B-A3B-JANGHT2.3
 jang jangh /path/to/Muse-Glimmer-1.5-30B --bits 2 -o /path/to/Muse-Glimmer-1.5-30B-JANGH2
-jang affine /path/to/Muse-Glimmer-1.5-30B --target-bpw 4.5 --smoothquant-stats stats.safetensors -o /path/to/Muse-Glimmer-1.5-30B-JANG4.5
+jang affine /path/to/Muse-Glimmer-1.5-30B --target-bpw 4.5 -o /path/to/Muse-Glimmer-1.5-30B-JANG4.5
 
 # Classic MLX-native mixed-precision profile conversion
 jang convert /path/to/model --profile JANG_4M --output /path/to/model-JANG_4M

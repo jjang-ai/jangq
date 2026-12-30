@@ -41,7 +41,7 @@ Scripts/build-python-bundle.sh
 
 # Build the .app
 xcodegen generate
-xcodebuild -project JANGStudio.xcodeproj -scheme JANGStudio -configuration Release build
+xcodebuild -project JANGStudio.xcodeproj -scheme JANGStudio -configuration Release -derivedDataPath build build
 
 # Launch
 open build/Build/Products/Release/JANGStudio.app
@@ -147,7 +147,7 @@ python -m jang_tools profiles --json
 python -m jang_tools inference --model /path/to/output --prompt "Hello" --max-tokens 100 --json
 
 # Generate a HuggingFace model card
-python -m jang_tools modelcard --model /path/to/output --output README.md
+python -m jang_tools modelcard --model /path/to/output --output /path/to/output/README.md
 
 # Generate usage snippets
 python -m jang_tools examples --model /path/to/output --lang python --json
@@ -161,16 +161,16 @@ All 16 subcommands are documented via `python -m jang_tools --help`.
 
 ## Using JANG models in your own Swift app
 
-Add to your `Package.swift`:
+Clone this repository next to your app. The Swift package is in its `jang-runtime` folder. Add to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/jjang-ai/jangq", branch: "main")
+    .package(path: "../jangq/jang-runtime")
 ],
 targets: [
     .executableTarget(
         name: "MyApp",
-        dependencies: [.product(name: "JANGKit", package: "jangq")]
+        dependencies: [.product(name: "JANGKit", package: "jang-runtime")]
     )
 ]
 ```
