@@ -2,33 +2,51 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
+from collections import Counter
 from pathlib import Path
+
+from .format.aligned_safetensors import _DTYPE_BYTES, _read_header
 
 # v1 JANGTQ whitelist — synced with JANG Studio spec §2.5
 _JANGTQ_V1_WHITELIST = {"qwen3_5_moe", "minimax_m2"}
 
 
-def _sniff_dtype(model_path: Path) -> str:
-    """Peek at the first safetensors shard header to determine source dtype."""
-    shards = sorted(model_path.glob("*.safetensors"))
-    if not shards:
-        return "unknown"
+_FLOAT_DTYPES = {
+    "BF16": "bfloat16", "F16": "float16", "F8_E4M3": "float8_e4m3fn",
+    "F8_E4M3FN": "float8_e4m3fn", "F8_E5M2": "float8_e5m2", "F32": "float32",
+}
+
+
+def _source_dtype_counts(model_path: Path) -> Counter:
+    """Count floating-point elements across shards without reading tensor data."""
+    counts = Counter()
     try:
-        import struct
-        with open(shards[0], "rb") as fh:
-            hdr_len = struct.unpack("<Q", fh.read(8))[0]
-            hdr = json.loads(fh.read(hdr_len))
-        dtypes = {v.get("dtype") for k, v in hdr.items() if isinstance(v, dict) and "dtype" in v}
-        for preferred in ("BF16", "F16", "F8_E4M3", "F8_E5M2"):
-            if preferred in dtypes:
-                return {
-                    "BF16": "bfloat16", "F16": "float16",
-                    "F8_E4M3": "float8_e4m3fn", "F8_E5M2": "float8_e5m2",
-                }[preferred]
-        return "unknown"
-    except Exception:
-        return "unknown"
+        for path in model_path.glob("*.safetensors"):
+            _, header = _read_header(path)
+            for name, item in header.items():
+                if name != "__metadata__" and item["dtype"] in _FLOAT_DTYPES:
+                    counts[item["dtype"]] += math.prod(item["shape"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return Counter()
+    return counts
+
+
+def _source_bytes_per_weight(model_dir: Path) -> float:
+    """Weight by element count, including e.g. FP16 embeddings beside FP8 layers."""
+    counts = _source_dtype_counts(model_dir)
+    total = sum(counts.values())
+    if not total:
+        return 2  # assume BF16 when headers are unavailable
+    return sum(n * _DTYPE_BYTES[d] for d, n in counts.items()) / total
+
+
+def _sniff_dtype(model_path: Path) -> str:
+    counts = _source_dtype_counts(model_path)
+    # Use a fixed order to break ties, independent of shard or header order.
+    dtype = max(_FLOAT_DTYPES, key=lambda d: counts[d])
+    return _FLOAT_DTYPES[dtype] if counts[dtype] else "unknown"
 
 
 def _is_moe(cfg: dict) -> bool:
@@ -111,6 +129,7 @@ def cmd_inspect_source(args) -> None:
         "num_hidden_layers": int(cfg.get("num_hidden_layers", 0)),
         "hidden_size": int(cfg.get("hidden_size", 0)),
         "dtype": _sniff_dtype(src),
+        "bytes_per_weight": _source_bytes_per_weight(src),
         "total_bytes": _total_bytes(src),
         "shard_count": len(list(src.glob("*.safetensors"))),
         "jangtq_compatible": model_type in _JANGTQ_V1_WHITELIST,

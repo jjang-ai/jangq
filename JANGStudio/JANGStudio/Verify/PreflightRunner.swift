@@ -57,8 +57,10 @@ struct PreflightRunner {
         // which is equivalent to `srcBytes × avgBits / (8 × bytesPerWeight)`.
         // Unknown dtype falls back to 2 (BF16 assumption) — conservative
         // over-estimate is safer than under-estimate for a disk-space gate.
-        let bytesPerWeight = Self.sourceBytesPerWeight(plan.detected?.dtype ?? .unknown)
-        return Int64(Double(srcBytes) * avgBits / (8.0 * Double(bytesPerWeight)) * 1.05)
+        // A source that mixes dtypes has its average measured by inspect-source.
+        let bytesPerWeight = plan.detected?.bytesPerWeight
+            ?? Double(Self.sourceBytesPerWeight(plan.detected?.dtype ?? .unknown))
+        return Int64(Double(srcBytes) * avgBits / (8.0 * bytesPerWeight) * 1.05)
     }
 
     /// M173 (iter 99): bytes-per-weight for each supported source dtype.
