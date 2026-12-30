@@ -53,6 +53,7 @@ from safetensors import safe_open
 from safetensors.numpy import save_file
 
 from .int4_codec import unpack_int4
+from .weight_loader import ShardIndex, build_index, read_int4_weight
 
 
 SEED = 42
@@ -218,7 +219,7 @@ def get_bits_and_method(tensor_name: str, profile: str) -> tuple[int, str]:
     raise ValueError(f"unknown profile: {profile}")
 
 
-def _read_source_tensor(sf_path: Path, name: str, shard_f) -> np.ndarray:
+def _read_source_tensor(sf_path: Path, name: str, shard_f, index: ShardIndex) -> np.ndarray:
     """Read a tensor from a source shard, handling Kimi's compressed-tensors
     INT4 layout (packed + scale + shape triples) vs plain BF16/F32 weights.
 
@@ -232,8 +233,10 @@ def _read_source_tensor(sf_path: Path, name: str, shard_f) -> np.ndarray:
         pk = base + ".weight_packed"
         sk = base + ".weight_scale"
         hk = base + ".weight_shape"
-        keys = set(shard_f.keys())
-        if pk in keys:
+        owners = index.key_to_shard
+        if pk in owners:
+            if any(owners[key] != sf_path for key in (pk, sk, hk)):
+                return read_int4_weight(index, base)
             packed = shard_f.get_tensor(pk).numpy()
             scale = shard_f.get_tensor(sk).to(torch.float32).numpy()
             shape = shard_f.get_tensor(hk).numpy()
@@ -275,12 +278,20 @@ def list_source_weight_keys(src: Path) -> list[tuple[str, Path]]:
     return keys
 
 
+def _check_packed_weights(all_tensors: list[tuple[str, Path]], index: ShardIndex) -> None:
+    """Stop if a packed weight lacks its data, scale or shape in every shard."""
+    for name, _ in all_tensors:
+        parts = [name + suffix for suffix in ("_packed", "_scale", "_shape")]
+        missing = [part for part in parts if part not in index.key_to_shard]
+        if missing and len(missing) < len(parts):
+            raise ValueError(f"Missing compressed tensor: {missing[0]}")
+
+
 def convert(src: Path, dst: Path, profile: str, awq_scales_file: Path | None = None):
     import mlx.core as mx
     from jang_tools.turboquant.linear import tq_quantize_weight
     from safetensors.numpy import load_file
 
-    dst.mkdir(parents=True, exist_ok=True)
     profile = normalize_profile(profile)
     with open(src / "config.json") as f:
         config = json.load(f)
@@ -305,6 +316,9 @@ def convert(src: Path, dst: Path, profile: str, awq_scales_file: Path | None = N
 
     print("\nscanning source...", flush=True)
     all_tensors = list_source_weight_keys(src)
+    source_index = build_index(src)
+    _check_packed_weights(all_tensors, source_index)
+    dst.mkdir(parents=True, exist_ok=True)
     print(f"  {len(all_tensors)} logical tensors", flush=True)
 
     shard_idx = 0
@@ -350,11 +364,7 @@ def convert(src: Path, dst: Path, profile: str, awq_scales_file: Path | None = N
         with safe_open(str(sf_path), framework="pt") as f:
             for name in by_shard[sf_path]:
                 bits, method = get_bits_and_method(name, profile)
-                try:
-                    tensor_f32 = _read_source_tensor(sf_path, name, f)
-                except Exception as e:
-                    print(f"  ! skip {name}: {type(e).__name__}: {e}", flush=True)
-                    continue
+                tensor_f32 = _read_source_tensor(sf_path, name, f, source_index)
 
                 if method == "passthrough":
                     t16 = tensor_f32.astype(np.float16)
