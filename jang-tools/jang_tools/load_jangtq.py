@@ -75,7 +75,7 @@ def _infer_tq_input_features(existing):
     bits = getattr(existing, "bits", None)
     if bits is not None:
         try:
-            return packed_cols * (32 // int(bits))
+            return packed_cols * 32 // int(bits)
         except (TypeError, ValueError, ZeroDivisionError):
             # Non-int bits or zero — fall through to the unpacked column count.
             pass
@@ -1695,7 +1695,7 @@ def _hydrate_jangtq_model(model, model_path, mxtq_seed, mxtq_bits_map,
             if num_heads and head_dim and q.weight.shape[0] == num_heads * head_dim * 2:
                 continue
             Hq, Hk, Hv = q.weight.shape[0], k.weight.shape[0], v.weight.shape[0]
-            in_f = q.weight.shape[1] * (32 // q.bits)
+            in_f = _infer_tq_input_features(q)
             fused = _nn.QuantizedLinear(
                 input_dims=in_f, output_dims=Hq + Hk + Hv,
                 bias=False, group_size=q.group_size, bits=q.bits,
