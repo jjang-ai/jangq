@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import mlx.core as mx
 from tqdm import tqdm
+from jang_tools.output_guard import check_output_directory
 from safetensors import safe_open
 from safetensors.numpy import save_file, load_file
 
@@ -110,6 +111,7 @@ def main(src=None, out=None, awq_scales_file=None):
     SRC = Path(src)
     OUT = Path(out)
     AWQ_FILE = Path(awq_scales_file) if awq_scales_file else None
+    check_output_directory(SRC, OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
     with open(SRC / "config.json") as _f:

@@ -9,6 +9,7 @@ import struct
 import sys
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 from jang_tools.convert_zaya_common import (
     CAPABILITIES,
     PROFILE_BITS,
@@ -107,6 +108,7 @@ def main() -> None:
         from safetensors.numpy import save_file
         from tqdm import tqdm
 
+        check_output_directory(src, out)
         out.mkdir(parents=True, exist_ok=True)
 
         shard_idx = 0

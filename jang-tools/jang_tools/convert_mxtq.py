@@ -5,6 +5,7 @@ Created by Jinho Jang (eric@jangq.ai)
 Mixed-precision TurboQuant: MXTQ 2-bit experts, MXTQ 3-bit shared, affine 8-bit attention.
 """
 import os, sys, json, gc, time, shutil
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from pathlib import Path
@@ -19,6 +20,7 @@ from jang_tools.turboquant.linear import tq_quantize_weight
 # Override via env vars JANG_SRC / JANG_OUT
 SRC = Path(os.environ.get("JANG_SRC", "GLM-5.1-FP8")).expanduser()
 OUT = Path(os.environ.get("JANG_OUT", "GLM-5.1-JANG-MXTQ2")).expanduser()
+check_output_directory(SRC, OUT)
 OUT.mkdir(exist_ok=True, parents=True)
 
 with open(SRC / "config.json") as _f:

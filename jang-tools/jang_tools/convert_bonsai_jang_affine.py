@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 from safetensors import safe_open
 from tqdm import tqdm
@@ -505,6 +506,7 @@ def convert_bonsai_jang_affine(
     )
     _validate_bonsai_source(source_config, source_index)
     plan = plan_conversion(model_path, text_bits=text_bits)
+    check_output_directory(model_path, output_path)
     output_path.mkdir(parents=True, exist_ok=True)
 
     stale_patterns = (

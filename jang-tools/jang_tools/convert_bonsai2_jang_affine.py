@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 from safetensors import safe_open
 
@@ -383,6 +384,7 @@ def convert_bonsai2_jang_affine(
     pack = Path(pack_dir)
     out = Path(output_dir)
     config, contract = validate_pack(pack)
+    check_output_directory(pack, out)
     out.mkdir(parents=True, exist_ok=True)
     for pattern in (
         "model-*-of-*.safetensors",

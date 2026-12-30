@@ -9,6 +9,7 @@ import sys
 import struct
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 from jang_tools.capabilities import verify_directory
 from jang_tools.convert_zaya1_vl_common import (
     copy_zaya1_vl_sidecars,
@@ -112,6 +113,7 @@ def main() -> None:
         from safetensors.numpy import save_file
         from tqdm import tqdm
 
+        check_output_directory(src, out)
         out.mkdir(parents=True, exist_ok=True)
 
         shard_idx = 0

@@ -28,6 +28,7 @@ import gc
 import json
 from pathlib import Path
 
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from safetensors.numpy import save_file
@@ -380,6 +381,7 @@ def main() -> None:
         progress.done(ok=True, output="dry-run")
         return
 
+    check_output_directory(src, out)
     out.mkdir(parents=True, exist_ok=True)
     removed = _remove_stale_jang_artifacts(out)
     if removed:

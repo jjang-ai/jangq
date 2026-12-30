@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from .output_guard import check_output_directory
 import numpy as np
 from tqdm import tqdm
 from safetensors import safe_open
@@ -687,6 +688,7 @@ def convert_model(
 
     model_path = Path(model_path)
     output_path = Path(output_path)
+    check_output_directory(model_path, output_path)
 
     # Specialized modern multi-family architectures (Qwen4 MoE, DeepSeek V4/V4.1,
     # GLM-5 Next, Muse-Glimmer, Hy4/Hy3, Inkling-2, Ling-3, MiniMax M3, MiMo V2,

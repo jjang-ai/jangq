@@ -20,6 +20,7 @@ import gc
 import shutil
 import argparse
 import struct as _struct
+from jang_tools.output_guard import check_output_directory
 import numpy as np
 import mlx.core as mx
 from pathlib import Path
@@ -79,6 +80,7 @@ try:
     EXPERT_BITS = _PROFILE_BITS[_PROFILE_NORM]
     PROFILE = f"JANGTQ{EXPERT_BITS}"
 
+    check_output_directory(SRC, OUT, prestack=not _args.no_prestack)
     OUT.mkdir(parents=True, exist_ok=True)
 
     with open(SRC / "config.json") as f:
