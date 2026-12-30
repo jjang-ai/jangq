@@ -406,6 +406,33 @@ def calibrate_with_activations(
     raise ValueError(f"Unknown backend: {backend!r}. Use 'auto', 'mlx', or 'torch'.")
 
 
+def _activation_block_scores(
+    weight: np.ndarray, act_norms: Optional[np.ndarray], block_size: int,
+) -> np.ndarray:
+    """Use the same flat block boundaries for weights and their input channels."""
+    flat = weight.reshape(-1)
+    full, tail = divmod(flat.size, block_size)
+    blocks = flat[:full * block_size].reshape(full, block_size)
+    magnitude = np.mean(np.abs(blocks), axis=1)
+    if act_norms is None:
+        scores = magnitude * np.var(blocks, axis=1)
+        if tail:
+            last = flat[-tail:]
+            scores = np.append(scores, np.abs(last).mean() * np.var(last))
+        return scores
+
+    # The input channels repeat every row. Only expand to the first row
+    # boundary that is also a block boundary, even for a large expert stack.
+    repeats = block_size // math.gcd(block_size, act_norms.size)
+    cycle = np.tile(act_norms, repeats).reshape(-1, block_size)
+    means = cycle.mean(axis=1).astype(np.float32)
+    scores = magnitude * np.tile(means, (full + len(means) - 1) // len(means))[:full]
+    if tail:
+        last_mean = cycle[full % len(means), :tail].mean()
+        scores = np.append(scores, np.abs(flat[-tail:]).mean() * np.float32(last_mean))
+    return scores
+
+
 def _calibrate_mlx(
     model_path: str | Path,
     calibration_data: list[str],
@@ -545,30 +572,12 @@ def _calibrate_mlx(
         if w is None or getattr(w, "ndim", 0) < 2:
             continue
         weight = np.asarray(w.astype(mx.float32))
-        if weight.ndim >= 3:
-            weight = weight.reshape(-1, weight.shape[-1])
-        flat = weight.reshape(-1)
-        n_weights = len(flat)
-        n_blocks = (n_weights + block_size - 1) // block_size
-        pad = n_blocks * block_size - n_weights
-        if pad > 0:
-            flat = np.concatenate([flat, np.zeros(pad, dtype=np.float32)])
-        blocks = flat.reshape(n_blocks, block_size)
-        block_magnitude = np.mean(np.abs(blocks), axis=1)
-
+        act_norms = None
         if name in clean_stats:
             st = clean_stats[name]
             act_norms = np.sqrt(st["sum_sq"] / max(st["count"], 1)).astype(np.float32)
-            in_features = weight.shape[1]
-            n_blocks_per_row = (in_features + block_size - 1) // block_size
-            padded_act = np.zeros(n_blocks_per_row * block_size, dtype=np.float32)
-            padded_act[: min(in_features, len(act_norms))] = act_norms[:in_features]
-            row_block_act = np.mean(padded_act.reshape(n_blocks_per_row, block_size), axis=1)
-            block_act_importance = np.tile(row_block_act, (n_blocks + n_blocks_per_row - 1) // n_blocks_per_row)[:n_blocks]
-            importance = block_act_importance * block_magnitude
             importance_data[f"{name}{ACT_NORMS_SUFFIX}"] = act_norms
-        else:
-            importance = np.var(blocks, axis=1) * block_magnitude
+        importance = _activation_block_scores(weight, act_norms, block_size)
 
         layer_config = get_layer_config(arch_config, name)
         importance = importance * layer_config.importance_weight
@@ -715,41 +724,11 @@ def _calibrate_torch(
         if weight.ndim < 2:
             continue
 
-        flat = weight.reshape(-1)
-        n_weights = len(flat)
-        n_blocks = (n_weights + block_size - 1) // block_size
-
-        pad = n_blocks * block_size - n_weights
-        if pad > 0:
-            flat = np.concatenate([flat, np.zeros(pad, dtype=np.float32)])
-
-        blocks = flat.reshape(n_blocks, block_size)
-
-        # Weight magnitude per block
-        block_magnitude = np.mean(np.abs(blocks), axis=1)
-
-        # Activation magnitude (if available)
+        act_norms = None
         if name in activation_stats:
             stats = activation_stats[name]
             act_norms = np.sqrt(stats["sum_sq"] / max(stats["count"], 1))
-
-            # AWQ-style importance: activation_norm * weight_magnitude per block
-            in_features = weight.shape[1]
-            n_blocks_per_row = (in_features + block_size - 1) // block_size
-
-            # Map activation norms to blocks
-            block_act_importance = np.zeros(n_blocks, dtype=np.float32)
-            for b in range(n_blocks):
-                col_start = (b % n_blocks_per_row) * block_size
-                col_end = min(col_start + block_size, in_features)
-                if col_start < len(act_norms):
-                    block_act_importance[b] = float(np.mean(act_norms[col_start:col_end]))
-
-            importance = block_act_importance * block_magnitude
-        else:
-            # Fall back to weight-only
-            block_variance = np.var(blocks, axis=1)
-            importance = block_variance * block_magnitude
+        importance = _activation_block_scores(weight, act_norms, block_size)
 
         # Apply architecture weight
         layer_config = get_layer_config(arch_config, name)
@@ -763,9 +742,7 @@ def _calibrate_torch(
         base_name = name
         importance_data[f"{base_name}{IMPORTANCE_SUFFIX}"] = importance.astype(np.float32)
 
-        if name in activation_stats:
-            stats = activation_stats[name]
-            act_norms = np.sqrt(stats["sum_sq"] / max(stats["count"], 1))
+        if act_norms is not None:
             importance_data[f"{base_name}{ACT_NORMS_SUFFIX}"] = act_norms.astype(np.float32)
 
     # Save
