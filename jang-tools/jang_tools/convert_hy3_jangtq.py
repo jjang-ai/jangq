@@ -45,7 +45,7 @@ _args, _rest = _ap.parse_known_args()
 sys.argv = [sys.argv[0]] + _rest
 
 from jang_tools.progress import ProgressEmitter
-from jang_tools.run_settings import begin_run, end_run
+from jang_tools.run_settings import end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
 from jang_tools.shard_resume import resumable_shards
@@ -313,6 +313,8 @@ def flush_shard() -> None:
 
 def add_tensor(name: str, arr: np.ndarray) -> None:
     global shard_bytes
+    if name in done_keys:
+        return
     shard_tensors[name] = arr
     shard_bytes += arr.nbytes
     if shard_bytes >= MAX_SHARD:
@@ -320,13 +322,8 @@ def add_tensor(name: str, arr: np.ndarray) -> None:
 
 
 # Resume support
-begin_run(
-    OUT,
-    {"source": str(SRC.resolve()), "profile": PROFILE, "seed": SEED},
-    has_parts=any(OUT.glob("model-*-of-XXXXX.safetensors")),
-)
 done_keys: set[str] = set()
-existing_shards = resumable_shards(OUT)
+existing_shards = resumable_shards(OUT, {"source": str(SRC.resolve()), "profile": PROFILE, "seed": SEED})
 if existing_shards:
     print(f"\n  Resume: found {len(existing_shards)} existing shards", flush=True)
     import struct as _struct
