@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import logging
 import time
 from pathlib import Path
 from typing import Any
+
+from jang_tools._generation import _load_json, collect_eos_ids as _collect_eos_ids
 
 logger = logging.getLogger(__name__)
 
@@ -54,35 +55,6 @@ def _decode(tokenizer: Any, ids: list[int]) -> str:
     if not ids:
         return ""
     return tok.decode(ids)
-
-
-def _load_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError, UnicodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _collect_eos_ids(tokenizer: Any, model_path: str | Path) -> set[int]:
-    eos: set[int] = set()
-    for attr in ("eos_token_ids", "eos_token_id"):
-        value = getattr(tokenizer, attr, None)
-        if isinstance(value, int):
-            eos.add(value)
-        elif isinstance(value, (list, tuple, set)):
-            eos.update(int(x) for x in value if isinstance(x, int))
-
-    root = Path(model_path)
-    for name in ("config.json", "generation_config.json", "tokenizer_config.json"):
-        value = _load_json(root / name).get("eos_token_id")
-        if isinstance(value, int):
-            eos.add(value)
-        elif isinstance(value, list):
-            eos.update(int(x) for x in value if isinstance(x, int))
-    return eos
 
 
 def _thinking_mode(opts: GenerateOptions) -> str:

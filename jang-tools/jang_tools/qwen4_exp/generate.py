@@ -15,6 +15,7 @@ import time
 import mlx.core as mx
 import numpy as np
 
+from jang_tools._generation import collect_eos_ids, decode_delta
 from .load import load_model
 from .modeling import Model
 
@@ -39,23 +40,27 @@ def greedy(model: Model, ids, max_tokens: int, eos_ids, tok=None, chunk: int = 3
     for start in range(0, ids.shape[1], chunk):
         logits = model(ids[:, start: start + chunk], cache=cache, stream_cold=True)
         mx.eval(logits)
+    eos_ids = set(eos_ids) | collect_eos_ids(tok)
+    sent = 0
     out = []
     t0 = time.time()
     tokens_meta = []
     next_id = int(mx.argmax(logits[0, -1]))
     for i in range(max_tokens):
         out.append(next_id)
-        if tok is not None:
-            print(tok.decode([next_id]), end="", flush=True)
         if next_id in eos_ids:
             break
+        if tok is not None:
+            delta = decode_delta(tok, out, sent)
+            print(delta, end="", flush=True)
+            sent += len(delta)
         step_t = time.time()
         logits = model(mx.array([[next_id]]), cache=cache, eval_layers=True)
         next_id = int(mx.argmax(logits[0, -1]))
         tokens_meta.append(time.time() - step_t)
     dt = time.time() - t0
     if tok is not None:
-        print()
+        print(decode_delta(tok, [i for i in out if i not in eos_ids], sent, final=True))
     return out, dt, tokens_meta
 
 
@@ -83,7 +88,9 @@ def main():
     model = load_model(args.model, lazy=True)
     print(f"model constructed (lazy) in {time.time() - t0:.1f}s")
 
-    eos = {248046, 248044}
+    eos = {248046, 248044} | collect_eos_ids(tok, args.model)
+    if args.tokenizer:
+        eos.update(collect_eos_ids(tok, args.tokenizer))
     out, dt, per_tok = greedy(model, ids, args.max_tokens, eos, tok=tok)
     print(f"\n{len(out)} tokens in {dt:.1f}s "
           f"({len(out)/max(dt,1e-9):.2f} tok/s; median step "

@@ -25,6 +25,7 @@ import mlx.core as mx
 import numpy as np
 from mlx.utils import tree_unflatten
 
+from jang_tools._generation import collect_eos_ids
 from .config import Mistral3Config
 from .model import Mistral3ForConditionalGeneration
 
@@ -171,12 +172,15 @@ def main():
     model, cfg, fmt = load(args.src)
     print(f"[mistral3] loaded in {time.time()-t0:.1f}s", flush=True)
 
+    eos_ids = collect_eos_ids(tok, args.src)
     out = list(ids)
     x = mx.array([ids], dtype=mx.uint32)
     logits, caches = model(x, images=image_chw, caches=None) \
         if image_chw is not None else model(x, caches=None)
     for _ in range(args.max_new):
         nxt = int(mx.argmax(logits[0, -1]).item())
+        if nxt in eos_ids:
+            break
         out.append(nxt)
         x = mx.array([[nxt]], dtype=mx.uint32)
         logits, caches = model(x, caches=caches)

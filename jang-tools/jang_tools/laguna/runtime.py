@@ -17,6 +17,7 @@ from pathlib import Path
 import mlx.core as mx
 from mlx.utils import tree_unflatten
 
+from jang_tools._generation import collect_eos_ids
 from .config import LagunaConfig
 from .model import LagunaForCausalLM
 
@@ -128,6 +129,7 @@ def detect_format(src: str) -> str:
 def load(src: str):
     cfg = LagunaConfig.from_json(Path(src) / "config.json")
     model = LagunaForCausalLM(cfg)
+    model._eos_ids = collect_eos_ids(None, src)
     fmt = detect_format(src)
 
     # Wired-limit stamp (GLM-5.1 / Ornith lesson, measured here 2026-07-21):
@@ -404,18 +406,24 @@ def load(src: str):
     return model, cfg, fmt
 
 
-def greedy(model, ids, max_new=32, no_cache=False):
+def greedy(model, ids, max_new=32, no_cache=False, eos_ids=()):
     out = list(ids)
+    eos_ids = set(eos_ids) | getattr(model, "_eos_ids", set())
     if no_cache:
         for _ in range(max_new):
             x = mx.array([out], dtype=mx.uint32)
             logits, _ = model(x, caches=None)
-            out.append(int(mx.argmax(logits[0, -1]).item()))
+            nxt = int(mx.argmax(logits[0, -1]).item())
+            if nxt in eos_ids:
+                break
+            out.append(nxt)
         return out
     x = mx.array([ids], dtype=mx.uint32)
     logits, caches = model(x, caches=None)
     for _ in range(max_new):
         nxt = int(mx.argmax(logits[0, -1]).item())
+        if nxt in eos_ids:
+            break
         out.append(nxt)
         x = mx.array([[nxt]], dtype=mx.uint32)
         logits, caches = model(x, caches=caches)
@@ -439,7 +447,8 @@ def main():
     print(f"[laguna] loaded in {time.time()-t0:.1f}s", flush=True)
 
     t0 = time.time()
-    out = greedy(model, ids, max_new=args.max_new, no_cache=args.no_cache)
+    out = greedy(model, ids, max_new=args.max_new, no_cache=args.no_cache,
+                 eos_ids=collect_eos_ids(tok, args.src))
     dt = time.time() - t0
     n_new = len(out) - len(ids)
     print(f"[laguna] {n_new}/{args.max_new} tokens in {dt:.2f}s "
