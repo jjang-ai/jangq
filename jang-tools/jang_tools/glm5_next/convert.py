@@ -269,9 +269,12 @@ def main():
 
     if args.segment:
         writer.flush()
-        (seg_dir / "map.json").write_text(json.dumps(
+        # The driver treats map.json as the signal that the segment is complete.
+        tmp = seg_dir / "map.json.tmp"
+        tmp.write_text(json.dumps(
             {"weight_map": writer.weight_map, "total": writer.total,
              "quant_entries": quant_entries}))
+        tmp.replace(seg_dir / "map.json")
         print(f"segment {args.segment}: {writer.total/2**30:.2f} GiB, "
               f"{len(writer.weight_map)} entries")
         print(json.dumps(report["bytes_by_spec"], indent=1))
