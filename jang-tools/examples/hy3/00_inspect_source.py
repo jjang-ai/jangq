@@ -56,6 +56,8 @@ def header_summary(model_dir: Path) -> dict[str, Any]:
     }
 
     shards = sorted(model_dir.glob("model-*.safetensors"))
+    if not shards and (model_dir / "model.safetensors").is_file():
+        shards = [model_dir / "model.safetensors"]
     for shard in shards:
         try:
             header = read_safetensor_header(shard)

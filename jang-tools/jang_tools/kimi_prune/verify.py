@@ -27,6 +27,8 @@ import json
 import re
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 import torch
 from safetensors import safe_open
@@ -57,7 +59,7 @@ def level1_structural(model_dir: Path, expected_n_keep: int | None = None) -> di
     moe_layers = list(range(first_k_dense, num_layers))
 
     # Walk all shards, aggregate expert-tensor presence + router shape
-    shards = sorted(model_dir.glob("model-*.safetensors"))
+    shards = source_shards(model_dir)
     total_bytes = sum(p.stat().st_size for p in shards)
 
     expert_re = re.compile(

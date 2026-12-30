@@ -47,6 +47,8 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterator
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 
 from .int4_codec import unpack_int4, bf16_u16_to_f32
@@ -65,7 +67,7 @@ def build_index(model_dir: Path) -> ShardIndex:
     Uses torch framework to read headers (avoids numpy's lack of bf16 support).
     """
     from safetensors import safe_open
-    shards = sorted(model_dir.glob("model-*.safetensors"))
+    shards = source_shards(model_dir)
     key_to_shard: dict[str, Path] = {}
     for sp in shards:
         with safe_open(sp, framework="pt") as f:

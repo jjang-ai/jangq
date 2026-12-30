@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 import torch
 from safetensors import safe_open
@@ -95,7 +97,7 @@ def execute(src: Path, dst: Path, plan_path: Path, compress_level: int = 0):
     renumber = build_renumber(plan)
 
     dst.mkdir(parents=True, exist_ok=True)
-    shards = sorted(src.glob("model-*.safetensors"))
+    shards = source_shards(src)
     print(f"[prune] src={src}  dst={dst}  plan={plan_path}", flush=True)
     print(f"[prune] {len(shards)} shards, {n_keep}/{n_exp} experts kept/layer "
           f"({(1-n_keep/n_exp)*100:.0f}% pruned)", flush=True)

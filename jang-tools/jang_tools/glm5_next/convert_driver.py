@@ -16,18 +16,17 @@ import time
 from pathlib import Path
 
 from jang_tools.output_dir import refuse_old_shards
+from jang_tools.source_shards import source_shards
 
 
 def count_tensors(model_dir, no_mtp=False) -> int:
-    import glob
-
     import mlx.core as mx
 
     from .convert import sanitize_bundle
 
     weights = {}
-    for f in sorted(glob.glob(str(Path(model_dir) / "model-*.safetensors"))):
-        weights.update(mx.load(f))
+    for f in source_shards(Path(model_dir)):
+        weights.update(mx.load(str(f)))
     return len(sanitize_bundle(weights, no_mtp=no_mtp))
 
 

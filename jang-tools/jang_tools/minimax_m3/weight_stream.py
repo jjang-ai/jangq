@@ -22,6 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 import torch
 from safetensors import safe_open
@@ -46,7 +48,7 @@ class ShardIndex:
 
 
 def build_index(model_dir: Path) -> ShardIndex:
-    shards = sorted(Path(model_dir).glob("model-*.safetensors"))
+    shards = source_shards(Path(model_dir))
     k2s = {}
     for sp in shards:
         with safe_open(str(sp), framework="pt") as f:

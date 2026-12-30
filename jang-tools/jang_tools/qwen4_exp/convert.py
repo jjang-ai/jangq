@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
-import glob
 import json
 import shutil
 import time
@@ -56,6 +55,7 @@ from ..pipeline.janght_builder import (
     encode_tensor_jangt_torch,
     jangtq_v2_header,
 )
+from ..source_shards import source_shards
 from .load import PLUS_ONE_SUFFIXES, _SHARD_RE
 
 SHARD_BYTES = 5 * 1024**3
@@ -355,10 +355,8 @@ def main():
     hc_count = int((src_cfg.get("text_config") or src_cfg).get("hc_count", 4))
 
     weights = {}
-    for f in sorted(glob.glob(str(model_dir / "model-*.safetensors"))):
-        weights.update(mx.load(f))
-    if not weights and (model_dir / "model.safetensors").exists():
-        weights.update(mx.load(str(model_dir / "model.safetensors")))
+    for f in source_shards(model_dir):  # as convert_driver counts them
+        weights.update(mx.load(str(f)))
     weights = sanitize_stream(weights, keep_mtp=args.mtp)
 
     awq_applied = False

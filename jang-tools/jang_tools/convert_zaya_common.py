@@ -15,6 +15,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
+from jang_tools.source_shards import source_shards
+
 
 EXPERT_KEY_RE = re.compile(
     r"^model\.layers\.(\d+)\.zaya_block\.experts\.local_experts\.(\d+)\.(linear_fc1|linear_fc2)\.weight$"
@@ -131,7 +133,7 @@ def _scan_source_from_headers(src: Path) -> tuple[list[tuple[str, list[int], Pat
                 _classify_tensor(key, list(meta.get("shape", [])), sf_path, regular, experts)
         return regular, experts
 
-    for sf_path in sorted(src.glob("model-*.safetensors")):
+    for sf_path in source_shards(src):
         header = read_safetensor_header(sf_path)
         for key, meta in sorted(header.items()):
             if key == "__metadata__":
@@ -148,7 +150,7 @@ def scan_source(src: Path) -> tuple[list[tuple[str, list[int], Path]], dict[tupl
 
     regular: list[tuple[str, list[int], Path]] = []
     experts: dict[tuple[int, int], dict[str, tuple[list[int], Path]]] = {}
-    for sf_path in sorted(src.glob("model-*.safetensors")):
+    for sf_path in source_shards(src):
         with safe_open(str(sf_path), framework="numpy") as f:
             for key in f.keys():
                 shape = list(f.get_slice(key).get_shape())

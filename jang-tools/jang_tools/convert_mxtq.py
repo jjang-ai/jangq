@@ -12,6 +12,8 @@ from tqdm import tqdm
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
+from jang_tools.source_shards import source_shards
+
 from jang_tools.fp8 import load_fp8_tensor
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
@@ -69,7 +71,7 @@ print(flush=True)
 # Collect all tensors
 print("\n  Scanning source model...", flush=True)
 all_tensors = []
-for sf in sorted(SRC.glob("model-*.safetensors")):
+for sf in source_shards(SRC):
     with safe_open(str(sf), framework="numpy") as f:
         for k in f.keys():
             if k.endswith("_scale_inv"):

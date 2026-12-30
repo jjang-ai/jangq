@@ -16,6 +16,8 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from jang_tools.source_shards import source_shards
+
 import numpy as np
 import mlx.core as mx
 from safetensors import safe_open
@@ -190,7 +192,7 @@ def _scan_source(src: Path) -> list[tuple[str, list[int], Path]]:
                 items.append((key, list(header[key].get("shape", [])), sf_path))
         return items
 
-    for sf_path in sorted(src.glob("model-*.safetensors")):
+    for sf_path in source_shards(src):
         with safe_open(str(sf_path), framework="numpy") as f:
             for key in f.keys():
                 if key.endswith("_scale_inv"):

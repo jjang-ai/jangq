@@ -66,11 +66,12 @@ worth re-measuring.
 """
 from __future__ import annotations
 
-import glob
 import json
 import struct
 import sys
 from pathlib import Path
+
+from jang_tools.source_shards import source_shards
 
 import numpy as np
 
@@ -121,14 +122,14 @@ def read_norms(src: Path, keys: set[str]) -> dict[str, tuple[float, int]]:
     """||W||_F^2 and numel per tensor, streaming shard by shard."""
     import mlx.core as mx
     out = {}
-    for shard in sorted(glob.glob(str(src / "model-*.safetensors"))):
+    for shard in source_shards(src):
         with open(shard, "rb") as f:
             n = struct.unpack("<Q", f.read(8))[0]
             hdr = json.loads(f.read(n))
         want = [k for k in hdr if k in keys]
         if not want:
             continue
-        arrs = mx.load(shard)
+        arrs = mx.load(str(shard))
         for k in want:
             w = arrs[k].astype(mx.float32)
             fro = float((w * w).sum().item())
