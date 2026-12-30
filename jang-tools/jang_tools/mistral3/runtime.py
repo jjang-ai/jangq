@@ -41,6 +41,9 @@ def detect_format(src: str) -> str:
     qc = cfg.get("quantization_config") or {}
     if qc.get("quant_method") == "fp8":
         return "fp8"
+    quant = cfg.get("quantization")
+    if isinstance(quant, dict) and quant.get("bits") and quant.get("group_size"):
+        return "jang"
     return "bf16"
 
 
@@ -100,13 +103,21 @@ def load(src: str):
     if fmt in ("jang", "mxfp4", "jangtq"):
         import json as _json
         import mlx.nn as nn
+        from jang_tools.laguna.runtime import resolve_affine_quantization_for_module
         cfg_json = _json.loads((Path(src) / "config.json").read_text())
         qcfg = cfg_json.get("quantization") or {}
         group_size = qcfg.get("group_size", 64)
         bits = qcfg.get("bits", 4)
         scale_keys = {k for k in weights.keys() if k.endswith(".scales")}
+        # Mixed-bit bundles list single modules below the defaults, under their names on disk.
+        specs = {_m3_remap(k): v for k, v in qcfg.items() if isinstance(v, dict)}
         def _predicate(name, module):
-            return f"{name}.scales" in scale_keys
+            if f"{name}.scales" not in scale_keys:
+                return False
+            if fmt != "jang":
+                return True
+            return resolve_affine_quantization_for_module(
+                name, {**qcfg, **specs}, weights[f"{name}.weight"].shape, weights[f"{name}.scales"].shape)
         nn.quantize(model, group_size=group_size, bits=bits, class_predicate=_predicate)
     model.update(tree_unflatten(list(weights.items())))
     from jang_tools.jangrt.inference_mode import ensure_inference_mode

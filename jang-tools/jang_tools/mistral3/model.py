@@ -235,5 +235,7 @@ class Mistral3ForConditionalGeneration(nn.Module):
 @register_arch("mistral3")
 @register_arch("ministral3")
 def _build(src: str, *, fmt: str, plan=None):
-    cfg = Mistral3Config.from_json(f"{src}/config.json")
-    return Mistral3ForConditionalGeneration(cfg), cfg, None
+    from .runtime import load
+
+    model, cfg, _ = load(src)
+    return model, cfg, None
