@@ -1175,14 +1175,7 @@ def convert_model(
         )
         tensor_info = [(name, n_blocks) for name, _, n_blocks, _ in all_tensors_info]
 
-        if profile and is_k_quant(profile.upper()):
-            k_target = k_quant_target(profile.upper())
-            print(f"  Using K-quant: {profile} (target: {k_target} avg bits)")
-            _tensor_bits = allocate_bits_budget_compact(
-                tensor_info, target_bits=k_target,
-                num_experts=num_experts, has_shared_mlp=has_shared_mlp,
-            )
-        elif profile:
+        if profile and not is_k_quant(profile):
             print(f"  Using profile: {profile}")
             _tensor_bits = allocate_bits_profile_compact(
                 tensor_info, profile,
@@ -1191,11 +1184,22 @@ def convert_model(
                 gateless_relu2=gateless_relu2,
             )
         else:
-            print(f"  Using K-quant allocation (target: {target_bits} avg bits)")
-            _tensor_bits = allocate_bits_budget_compact(
-                tensor_info, target_bits=target_bits,
+            k_target = k_quant_target(profile) if profile else target_bits
+            print(f"  Using K-quant allocation (target: {k_target} avg bits)")
+            # Experts stacked into one output projection must share a packed
+            # width. Charge the budget for all of them when changing it.
+            budget_names = {}
+            budget_blocks = {}
+            for name, n_blocks in tensor_info:
+                match = _PER_EXPERT_PATTERN.match(name)
+                key = f"{match[1]}.experts.{match[3]}.weight" if match else name
+                budget_names[name] = key
+                budget_blocks[key] = budget_blocks.get(key, 0) + n_blocks
+            budget_bits = allocate_bits_budget_compact(
+                list(budget_blocks.items()), target_bits=k_target,
                 num_experts=num_experts, has_shared_mlp=has_shared_mlp,
             )
+            _tensor_bits = {name: budget_bits[key] for name, key in budget_names.items()}
 
         alloc_summary = summarize_allocation_compact(_tensor_bits, tensor_info, num_experts)
         actual_bits = alloc_summary["average_bits"]
