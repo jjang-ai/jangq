@@ -537,7 +537,10 @@ class BaseThinkingReasoningParser(ReasoningParser):
         pos = 0
         while pos < len(delta_text):
             if in_reasoning:
-                end_idx = _first_unquoted(delta_text, self.end_token, pos)
+                # The quoting backtick may have arrived in the previous delta.
+                end_idx = _first_unquoted(current_text, self.end_token, len(previous_text) + pos)
+                if end_idx >= 0:
+                    end_idx -= len(previous_text)
                 if end_idx < 0:
                     seg = delta_text[pos:]
                     if not preserve_ws and not has_block_reasoning:
