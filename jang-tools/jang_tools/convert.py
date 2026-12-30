@@ -23,7 +23,7 @@ from safetensors import safe_open
 from .format.spec import DEFAULT_BLOCK_SIZE
 from .format.writer import write_jang_v2_model
 from .architectures import detect_architecture, get_layer_config, get_skip_tensors, summarize_architecture
-from .calibrate import calibrate_from_weights, _load_bf16_tensor
+from .calibrate import calibrate_from_weights, _load_bf16_tensor, _fp8_scale, _weight_files
 from .allocate import allocate_bits_greedy, allocate_bits_profile, summarize_allocation, JANG_PROFILES
 from .ssm_layout import (
     forced_passthrough_bits as _shared_forced_passthrough_bits,
@@ -535,34 +535,6 @@ def _load_expert_prune_map(
     return keep_by_layer
 
 
-def _load_bf16_from_header(sf_path: str, key: str):
-    """Load a bfloat16 tensor from safetensors by reading raw bytes.
-
-    numpy can't handle bfloat16 — this reads the raw bytes and converts
-    to float32 (bfloat16 is the upper 16 bits of float32).
-    Returns None if key not found. Works for scalars and any shape.
-    """
-    import struct as _struct
-    with open(sf_path, "rb") as fh:
-        header_size = _struct.unpack("<Q", fh.read(8))[0]
-        header = json.loads(fh.read(header_size))
-        if key not in header:
-            return None
-        info = header[key]
-        data_start = 8 + header_size
-        fh.seek(data_start + info["data_offsets"][0])
-        raw = fh.read(info["data_offsets"][1] - info["data_offsets"][0])
-    shape = info.get("shape", [])
-    n_elements = max(1, len(raw) // 2)  # 2 bytes per bfloat16
-    # Convert bfloat16 → float32: each bf16 is upper 16 bits of f32
-    bf16_arr = np.frombuffer(raw, dtype=np.uint16)
-    f32_bits = bf16_arr.astype(np.uint32) << 16
-    result = f32_bits.view(np.float32)
-    if shape:
-        result = result.reshape(shape)
-    return result
-
-
 def _get_tensor_group_size(tensor_name: str, default_gs: int, num_experts: int = 0) -> int:
     """
     Get the optimal group_size for a specific tensor.
@@ -953,7 +925,7 @@ def convert_model(
     # Step 3: Load weights and allocate bits
     progress.phase(3, 5, "allocate")
     skip_patterns = get_skip_tensors(arch_config)
-    weight_files = sorted(model_path.glob("*.safetensors"))
+    weight_files = _weight_files(model_path)
 
     # Collect all weight tensor info
     all_tensors_info = []  # (name, shape, n_blocks, sf_path)
@@ -970,11 +942,14 @@ def convert_model(
         all_tensor_names_for_alloc = []
 
     source_tensor_names: set[str] = set()
+    scale_files: dict[str, Path] = {}
     source_conv1d_last_dims: list[int] = []
     for sf_path in weight_files:
         with safe_open(str(sf_path), framework="numpy") as f:
             for tensor_name in f.keys():
-                if not tensor_name.endswith("_scale_inv"):
+                if tensor_name.endswith("_scale_inv"):
+                    scale_files[tensor_name] = sf_path
+                else:
                     source_tensor_names.add(tensor_name)
                 if "conv1d.weight" in tensor_name:
                     source_conv1d_last_dims.append(
@@ -1462,12 +1437,8 @@ def convert_model(
             #   None (auto)  → the classic try-numpy-then-fallback chain.
             if force_dtype == "fp8":
                 from .fp8 import load_fp8_tensor
-                scale_key = f"{tensor_name}_scale_inv"
-                try:
-                    scale_inv = f.get_tensor(scale_key)
-                except Exception:
-                    scale_inv = _load_bf16_from_header(str(sf_path), scale_key)
-                weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
+                scale_inv = _fp8_scale(scale_files, sf_path, f, tensor_name)
+                weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv, _raw_config)
             elif force_dtype == "bf16":
                 try:
                     weights = f.get_tensor(tensor_name).astype(np.float32)
@@ -1479,16 +1450,9 @@ def convert_model(
                     weights = f.get_tensor(tensor_name).astype(np.float32)
                 except (TypeError, AttributeError):
                     from .fp8 import load_fp8_tensor
-                    scale_key = f"{tensor_name}_scale_inv"
-                    scale_inv = None
+                    scale_inv = _fp8_scale(scale_files, sf_path, f, tensor_name)
                     try:
-                        scale_inv = f.get_tensor(scale_key)
-                    except Exception:
-                        # bfloat16 scale_inv can't be loaded by numpy —
-                        # read raw bytes from safetensors and convert manually
-                        scale_inv = _load_bf16_from_header(str(sf_path), scale_key)
-                    try:
-                        weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
+                        weights = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv, _raw_config)
                     except Exception:
                         weights = _load_bf16_tensor(sf_path, tensor_name, shape)
 

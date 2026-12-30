@@ -61,6 +61,49 @@ from .format.spec import DEFAULT_BLOCK_SIZE, IMPORTANCE_SUFFIX, ACT_NORMS_SUFFIX
 from .architectures import detect_architecture, get_layer_config, get_skip_tensors
 
 
+def _weight_files(model_path: Path) -> list[Path]:
+    # An old shard can contain a different inverse scale for the same weight.
+    if (model_path / "model.safetensors.index.json").is_file():
+        from .source_shards import source_shards
+        return source_shards(model_path)
+    return sorted(model_path.glob("*.safetensors"))
+
+
+def _fp8_scale_files(weight_files):
+    """A shard boundary can fall between a weight and its inverse scale."""
+    from safetensors import safe_open
+
+    owners = {}
+    for path in weight_files:
+        with safe_open(str(path), framework="numpy") as f:
+            owners.update((k, path) for k in f.keys() if k.endswith("_scale_inv"))
+    return owners
+
+
+def _source_fp8_scales(folder):
+    """Use the indexed scale owner, even if a second shard has a stale copy."""
+    index = folder / "model.safetensors.index.json"
+    if index.is_file():
+        weights = json.loads(index.read_text())["weight_map"]
+        return {k: folder / file for k, file in weights.items() if k.endswith("_scale_inv")}
+    return _fp8_scale_files(_weight_files(folder))
+
+
+def _fp8_scale(owners, path, f, name):
+    from safetensors import safe_open
+
+    key = name + "_scale_inv"
+    owner = owners.get(key)
+    if owner is None:
+        return None
+    if owner != path:
+        with safe_open(str(owner), framework="numpy") as shard:
+            return _fp8_scale(owners, owner, shard, name)
+    if f.get_slice(key).get_dtype() == "BF16":
+        return _load_bf16_tensor(path, key, f.get_slice(key).get_shape())
+    return f.get_tensor(key)
+
+
 def matches_calibration_target(name: str, targets: str = "all") -> bool:
     """Filter module/tensor names by calibration scope (all/experts/up_down/down_only/up_only/attn_mlp/mlp)."""
     scope = (targets or "all").strip().lower()
@@ -141,10 +184,11 @@ def calibrate_from_weights(
     """
     model_path = Path(model_path)
     arch_config = detect_architecture(model_path)
+    source_config = json.loads((model_path / "config.json").read_text())
     skip_patterns = get_skip_tensors(arch_config)
 
     # Load weight tensors from safetensors
-    weight_files = sorted(model_path.glob("*.safetensors"))
+    weight_files = _weight_files(model_path)
     if not weight_files:
         raise FileNotFoundError(f"No safetensors files in {model_path}")
 
@@ -159,9 +203,9 @@ def calibrate_from_weights(
     print(f"  Block size: {block_size}")
     print()
 
+    scale_files = _fp8_scale_files(weight_files)
     for sf_path in tqdm(weight_files, desc="  Loading weights"):
         with safe_open(str(sf_path), framework="numpy") as f:
-            tensor_names = set(f.keys())
             for tensor_name in f.keys():
                 # Skip non-weight tensors
                 if any(skip in tensor_name for skip in skip_patterns):
@@ -196,16 +240,9 @@ def calibrate_from_weights(
                 except (TypeError, AttributeError):
                     # Check if FP8 (float8_e4m3fn not supported by numpy)
                     from .fp8 import load_fp8_tensor
-                    scale_key = f"{tensor_name}_scale_inv"
-                    # safetensors reports a missing tensor with its own SafetensorError; ask for the name instead.
-                    scale_inv = None
-                    if scale_key in tensor_names:
-                        try:
-                            scale_inv = f.get_tensor(scale_key)
-                        except TypeError:  # dtype numpy doesn't have
-                            scale_inv = None
+                    scale_inv = _fp8_scale(scale_files, sf_path, f, tensor_name)
                     try:
-                        tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv)
+                        tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale_inv, source_config)
                     except Exception:
                         # bfloat16 fallback
                         tensor = _load_bf16_tensor(sf_path, tensor_name, shape)

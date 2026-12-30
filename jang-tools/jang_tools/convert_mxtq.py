@@ -13,7 +13,7 @@ from safetensors import safe_open
 from safetensors.numpy import save_file
 
 from jang_tools.fp8 import load_fp8_tensor
-from jang_tools.calibrate import _load_bf16_tensor
+from jang_tools.calibrate import _fp8_scale, _load_bf16_tensor, _source_fp8_scales
 from jang_tools.turboquant.linear import tq_quantize_weight
 
 # Override via env vars JANG_SRC / JANG_OUT
@@ -67,6 +67,7 @@ print(f"  Profile: MXTQ2 (attn=affine-8, shared=mxtq-3, expert=mxtq-2)")
 print(flush=True)
 
 # Collect all tensors
+scale_files = _source_fp8_scales(SRC)
 print("\n  Scanning source model...", flush=True)
 all_tensors = []
 for sf in sorted(SRC.glob("model-*.safetensors")):
@@ -114,13 +115,9 @@ for tensor_name, shape, sf_path in tqdm(all_tensors, desc="  Processing"):
 
     # Load tensor
     with safe_open(str(sf_path), framework="numpy") as f:
-        scale_key = tensor_name + "_scale_inv"
+        scale = _fp8_scale(scale_files, sf_path, f, tensor_name)
         try:
-            scale = f.get_tensor(scale_key)
-        except Exception:
-            scale = None
-        try:
-            tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale)
+            tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale, config)
         except Exception:
             try:
                 tensor = f.get_tensor(tensor_name)

@@ -44,11 +44,25 @@ def fp8_e4m3_to_float32(x: np.ndarray) -> np.ndarray:
     return result
 
 
+def fp8_block_repeats(shape, grid, config):
+    """A short edge block does not change the stride of the full blocks."""
+    cfg = config or {}
+    quant = cfg.get("quantization_config") or (cfg.get("text_config") or {}).get("quantization_config")
+    block = quant.get("weight_block_size") if isinstance(quant, dict) else None
+    if (isinstance(block, (list, tuple)) and len(block) == 2
+            and all(isinstance(b, int) and b > 0 for b in block)
+            and all((n + b - 1) // b == g for n, b, g in zip(shape, block, grid))):
+        return tuple(min(n, b) for n, b in zip(shape, block))
+    # Legacy checkpoints and other scale layouts may not declare a matching block.
+    return tuple((n + g - 1) // g for n, g in zip(shape, grid))
+
+
 def load_fp8_tensor(
     sf_path: Path | str,
     tensor_name: str,
     shape: list[int],
     scale_inv: np.ndarray | None = None,
+    config: dict | None = None,
 ) -> np.ndarray:
     """Load an FP8 E4M3 tensor and dequantize to float32.
 
@@ -56,8 +70,9 @@ def load_fp8_tensor(
         sf_path: path to safetensors file
         tensor_name: tensor name in safetensors
         shape: tensor shape
-        scale_inv: block-wise inverse scale [rows/B, cols/B] where B=128.
+        scale_inv: block-wise inverse scale [ceil(rows/Bh), ceil(cols/Bw)].
                    If None, returns raw FP8→float32 without scaling.
+        config: source model config, including the declared FP8 block size.
 
     Returns:
         float32 array of dequantized weights
@@ -86,9 +101,7 @@ def load_fp8_tensor(
             result *= scale_inv
         elif len(shape) == 2:
             # Block scaling: scale_inv is [ceil(rows/B), ceil(cols/B)], each covers BxB block
-            sh, sw = scale_inv.shape
-            bh = (shape[0] + sh - 1) // sh  # ceiling division
-            bw = (shape[1] + sw - 1) // sw
+            bh, bw = fp8_block_repeats(shape, scale_inv.shape, config)
             scale_full = np.repeat(np.repeat(scale_inv, bh, axis=0), bw, axis=1)
             # Trim to actual shape (last block may be partial)
             scale_full = scale_full[:shape[0], :shape[1]]

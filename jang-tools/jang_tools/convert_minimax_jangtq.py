@@ -37,6 +37,7 @@ from jang_tools.fp8 import load_fp8_tensor
 from jang_tools.run_settings import begin_run, end_run
 from jang_tools.calibrate import _load_bf16_tensor
 from jang_tools.turboquant.linear import tq_quantize_weight
+from jang_tools.calibrate import _fp8_scale, _source_fp8_scales
 from jang_tools.shard_resume import resumable_shards
 
 # === Config ===
@@ -170,6 +171,7 @@ try:
 
     # Scan tensors
     progress.phase(1, 3, "scan")
+    scale_files = _source_fp8_scales(SRC)
     print("\n  Scanning source...", flush=True)
     all_tensors = []
     for sf in sorted(SRC.glob("model-*.safetensors")):
@@ -278,11 +280,7 @@ try:
 
         # Load tensor
         with safe_open(str(sf_path), framework="numpy") as f:
-            scale_key = tensor_name + "_scale_inv"
-            try:
-                scale = f.get_tensor(scale_key)
-            except Exception:
-                scale = None
+            scale = _fp8_scale(scale_files, sf_path, f, tensor_name)
             try:
                 tensor = load_fp8_tensor(sf_path, tensor_name, shape, scale)
             except Exception:

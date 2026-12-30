@@ -97,7 +97,7 @@ def _setup_capabilities(jang_config, config, out_path):
 def main(src=None, out=None, awq_scales_file=None):
     # Lazy imports of heavy deps (only when actually running conversion).
     from jang_tools.fp8 import load_fp8_tensor
-    from jang_tools.calibrate import _load_bf16_tensor
+    from jang_tools.calibrate import _fp8_scale, _load_bf16_tensor, _source_fp8_scales
     from jang_tools.turboquant.linear import tq_quantize_weight
 
     if not src or not out:
@@ -135,6 +135,7 @@ def main(src=None, out=None, awq_scales_file=None):
     print(f"  AWQ scales: {len(awq_scales)} module keys", flush=True)
 
     # Scan source tensors
+    scale_files = _source_fp8_scales(SRC)
     print("\n  Scanning source...", flush=True)
     all_tensors = []
     for sf in sorted(SRC.glob("model-*.safetensors")):
@@ -181,13 +182,9 @@ def main(src=None, out=None, awq_scales_file=None):
         bits, method = get_bits_and_method(tensor_name)
 
         with safe_open(str(sf_path), framework="numpy") as f:
-            scale_key = tensor_name + "_scale_inv"
+            fp8_scale = _fp8_scale(scale_files, sf_path, f, tensor_name)
             try:
-                fp8_scale = f.get_tensor(scale_key)
-            except Exception:
-                fp8_scale = None
-            try:
-                tensor = load_fp8_tensor(sf_path, tensor_name, shape, fp8_scale)
+                tensor = load_fp8_tensor(sf_path, tensor_name, shape, fp8_scale, config)
             except Exception:
                 try:
                     tensor = f.get_tensor(tensor_name)

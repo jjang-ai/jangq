@@ -44,7 +44,7 @@ from safetensors import safe_open
 from safetensors.numpy import save_file, load_file
 
 from jang_tools.fp8 import load_fp8_tensor
-from jang_tools.calibrate import _load_bf16_tensor
+from jang_tools.calibrate import _fp8_scale, _load_bf16_tensor
 
 
 # ── Quantization policy ───────────────────────────────────────────
@@ -80,7 +80,10 @@ def _load_one(src: Path, weight_map: dict, tname: str) -> np.ndarray:
             raise KeyError(tname)
         shape = list(f.get_slice(tname).get_shape())
         scale_key = tname + "_scale_inv"
-        scale = f.get_tensor(scale_key) if scale_key in keys else None
+        scale = None
+        if scale_key in weight_map or scale_key in keys:
+            owner = src / weight_map.get(scale_key, shard)
+            scale = _fp8_scale({scale_key: owner}, sf_path, f, tname)
     attempts: list[str] = []
     try:
         return load_fp8_tensor(sf_path, tname, shape, scale).astype(np.float32)

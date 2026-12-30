@@ -33,6 +33,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file as sf_save_torch
 
+from ..fp8 import fp8_block_repeats
 from ..format.aligned_safetensors import (
     DEFAULT_PAGE_ALIGN,
     rewrite_aligned_safetensors,
@@ -429,6 +430,7 @@ def _dequant_native_fp_tensor(
     scale_t: Optional[torch.Tensor],
     native_fmt: Optional[str],
     global_scale_t: Optional[torch.Tensor] = None,
+    config: Optional[dict] = None,
 ) -> torch.Tensor:
     """Dequantize native NVFP4 / MXFP4 / MXFP8 / block-FP8 weight tensor to float32."""
     if native_fmt == "nvfp4":
@@ -474,9 +476,12 @@ def _dequant_native_fp_tensor(
         else:
             sf = scale_t.to(device=wf.device, dtype=torch.float32)
         if sf.ndim == wf.ndim:
+            block = None
+            if native_fmt == "fp8_block" and wf.ndim == 2:
+                block = fp8_block_repeats(wf.shape, sf.shape, config)
             for dim in range(wf.ndim):
                 if sf.shape[dim] != wf.shape[dim]:
-                    rep = math.ceil(wf.shape[dim] / sf.shape[dim])
+                    rep = block[dim] if block else math.ceil(wf.shape[dim] / sf.shape[dim])
                     sf = sf.repeat_interleave(rep, dim=dim).narrow(dim, 0, wf.shape[dim])
             return wf * sf
         return wf * sf
@@ -1593,6 +1598,7 @@ def _build_dspark_jangt_sidecar(
     page_align: int,
     dev: torch.device,
     mxfp8_scale_suffix: Optional[str] = None,
+    config: Optional[dict] = None,
 ) -> dict[str, Any]:
     """Build ``odir/dspark/dspark.safetensors`` using JANGT (never JANGH) for routed experts + MXFP8/BF16 trunk."""
     ddir = odir / "dspark"
@@ -1623,7 +1629,7 @@ def _build_dspark_jangt_sidecar(
             info = meta[ek]
             raw_t = load_raw_fn(ek)
             scale_t = load_raw_fn(info["scale_key"]) if info.get("scale_key") else None
-            wt = _dequant_native_fp_tensor(raw_t, scale_t, info.get("native_format")).float()
+            wt = _dequant_native_fp_tensor(raw_t, scale_t, info.get("native_format"), config=config).float()
             mats.append(wt)
         stacked = torch.stack(mats, dim=0)  # (E, N, K)
         K = int(stacked.shape[-1])
@@ -1947,7 +1953,7 @@ def convert_model_janght(
             gsk = info.get("global_scale_key")
             scale_t = _load_raw(sk) if sk else None
             gscale_t = _load_raw(gsk) if gsk else None
-            return _dequant_native_fp_tensor(raw_t, scale_t, nfmt, global_scale_t=gscale_t)
+            return _dequant_native_fp_tensor(raw_t, scale_t, nfmt, global_scale_t=gscale_t, config=src_cfg)
         return raw_t
 
     # Load activation stats once if provided
@@ -2550,6 +2556,7 @@ def convert_model_janght(
             page_align=page_align,
             dev=dev,
             mxfp8_scale_suffix=family.mxfp8_scale_suffix,
+            config=src_cfg,
         )
         drafter_quant_bytes += int(dspark_report["bytes"])
 
