@@ -331,10 +331,13 @@ def _check_zero_run(name: str, t: torch.Tensor, *, ling_draft: bool = False) -> 
 def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """Read tensor ``{name: {dtype, shape, logical_shape, native_format, scale_key}}`` from headers only."""
     idx_path = model_dir / "model.safetensors.index.json"
+    expected: dict[str, list[str]] = {}
     if idx_path.exists():
         idx = json.loads(idx_path.read_text())
         wm: dict[str, str] = dict(idx["weight_map"])
-        shard_files = sorted(set(wm.values()))
+        for key, shard in wm.items():
+            expected.setdefault(shard, []).append(key)
+        shard_files = sorted(expected)
     else:
         sf_files = sorted(p.name for p in model_dir.glob("*.safetensors"))
         if not sf_files:
@@ -348,6 +351,11 @@ def read_checkpoint_headers(model_dir: Path) -> tuple[dict[str, dict[str, Any]],
         with open(fpath, "rb") as fh:
             n = struct.unpack("<Q", fh.read(8))[0]
             hdr = json.loads(fh.read(n))
+        # Both planning and conversion iterate over headers, so an omitted
+        # weight would otherwise disappear even when the index lists it.
+        for key in expected.get(fname, ()):
+            if key not in hdr:
+                raise ValueError(f"Missing source tensor {key} in {fname}")
         for k, v in hdr.items():
             if k == "__metadata__" or not isinstance(v, dict):
                 continue
