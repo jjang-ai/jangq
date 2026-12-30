@@ -216,7 +216,10 @@ config["jang"] = jang_config
 with open(OUT / "config.json", "w") as _f:
     json.dump(config, _f, indent=2)
 
-# Validate the inlined jang block — catch schema drift / typos / missing keys.
+# The sidecar builder and loader read this file first, even on a repeat run.
+from jang_tools._json_utils import write_json_object_atomic
+write_json_object_atomic(OUT / "jang_config.json", jang_config)
+
 from jang_tools.capabilities import verify_directory
 _ok, _msg = verify_directory(OUT)
 print(f"  verify: {_msg}")
@@ -257,20 +260,18 @@ if _tok_cfg.exists():
     except Exception as _e:
         print(f"  [osaurus-fix] skipped: {_e}", flush=True)
 
-# Build Swift runtime sidecar so Swift runtimes (vmlx-swift-lm, vmlxctl,
-# Osaurus) can load without fatalError. Python loader doesn't need it, but
-# uploading without it is a footgun.
-print(f"\n  Building jangtq_runtime.safetensors sidecar...")
-try:
-    from jang_tools.build_jangtq_sidecar import main as _build_sidecar
+# Swift needs a sidecar for TQ weights. Affine-only packs have no tables to build.
+if total_mxtq:
+    print("\n  Building jangtq_runtime.safetensors sidecar...")
     _saved_argv = sys.argv
-    sys.argv = ["build_jangtq_sidecar", str(OUT)]
     try:
+        from jang_tools.build_jangtq_sidecar import main as _build_sidecar
+        sys.argv = ["build_jangtq_sidecar", str(OUT)]
         _build_sidecar()
+    except (Exception, SystemExit) as _e:
+        raise SystemExit(f"sidecar build failed: {_e}") from _e
     finally:
         sys.argv = _saved_argv
-except (Exception, SystemExit) as _e:
-    print(f"  [sidecar] FAILED: {_e} — run `python3 -m jang_tools.build_jangtq_sidecar {OUT}` manually before upload", flush=True)
 
 print(f"\n{'='*60}")
 print(f"  DONE — GLM-5.1-JANG-MXTQ2")
