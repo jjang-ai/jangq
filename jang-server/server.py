@@ -313,8 +313,24 @@ _queue_event = threading.Event()        # signaled when a job is added
 _active_job_id: Optional[str] = None    # currently running job ID
 _worker_started = False
 
-# SSE subscribers: job_id → list of asyncio.Queue
-_sse_subscribers: dict[str, list[asyncio.Queue]] = {}
+
+class _SSESubscriber:
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+        self.ready = asyncio.Event()
+        # Each update is a full snapshot. Keep the newest ones for slow readers.
+        self.pending: deque[dict] = deque(maxlen=50)
+
+    async def get(self):
+        while True:
+            with _sse_lock:
+                if self.pending:
+                    return self.pending.popleft()
+                self.ready.clear()
+            await self.ready.wait()
+
+
+_sse_subscribers: dict[str, list[_SSESubscriber]] = {}
 _sse_lock = threading.Lock()
 
 # M188 (iter 125): SSE concurrent-connection caps. Iter-124 M187's
@@ -392,15 +408,19 @@ def check_rate_limit(request: "Request") -> None:
 def _notify_sse(job: Job):
     """Push update to all SSE subscribers for this job."""
     with _sse_lock:
-        queues = _sse_subscribers.get(job.id, [])
-        dead = []
-        for q in queues:
-            try:
-                q.put_nowait(_job_to_dict(job))
-            except asyncio.QueueFull:
-                dead.append(q)
-        for q in dead:
-            queues.remove(q)
+        subscribers = _sse_subscribers.get(job.id)
+        if not subscribers:
+            return
+        data = _job_to_dict(job)
+        for sub in subscribers:
+            # The worker runs in a different thread. Wake the event loop
+            # once per batch, without queuing a callback for every log line.
+            if not sub.pending:
+                try:
+                    sub.loop.call_soon_threadsafe(sub.ready.set)
+                except RuntimeError:
+                    continue  # The reader's loop has closed.
+            sub.pending.append(data)
 
 
 # ---------------------------------------------------------------------------
@@ -1166,13 +1186,12 @@ async def stream_job(job_id: str, request: Request):
             )
         _sse_open_counts[ip] = ip_count + 1
 
-    queue: asyncio.Queue = asyncio.Queue(maxsize=50)
+    queue = _SSESubscriber()
     with _sse_lock:
+        queue.pending.append(_job_to_dict(job))
         _sse_subscribers.setdefault(job_id, []).append(queue)
 
     async def event_generator():
-        # Send initial state
-        yield f"data: {json.dumps(_job_to_dict(job))}\n\n"
         try:
             while True:
                 try:
