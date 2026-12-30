@@ -138,12 +138,11 @@ class BundleModel:
         import time
         caches = self.new_cache()
         t0 = time.time()
-        mx.eval(self.forward_embeds(x, caches))
         out, cur = [], None
         for _ in range(max_new):
             logits = (self.forward_embeds(
                 self.embed[mx.array([cur])][None], caches)
-                if cur is not None else self.forward_embeds(x[:, -1:], caches))
+                if cur is not None else self.forward_embeds(x, caches))
             nxt = int(mx.argmax(logits[0, -1]).item())
             out.append(nxt)
             if nxt in eos:
