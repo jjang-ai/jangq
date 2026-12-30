@@ -64,44 +64,25 @@ class ProfileConfig:
 
 
 def _load_model_mlx(model_path: Path):
-    """Load Kimi K2.6 text backbone via mlx_lm (deepseek_v3 adapter).
+    """Load the text backbone with the checkpoint's quantization settings."""
+    from mlx_lm.models.deepseek_v3 import Model, ModelArgs
+    from mlx_lm.utils import load_model, load_tokenizer
 
-    The config's top-level model_type is `kimi_k25`; text_config.model_type
-    is `kimi_k2`. mlx_lm's `deepseek_v3.py` recognizes `deepseek_v3` only,
-    so we patch config.model_type→`deepseek_v3` for the text backbone
-    before load, then restore the original model_type afterward (it's
-    not used at inference time).
+    class TextModel(Model):
+        def sanitize(self, weights):
+            # The adapter expects model.layers.* before it stacks the experts.
+            if any(k.startswith("language_model.") for k in weights):
+                weights = {k.removeprefix("language_model."): v for k, v in weights.items()
+                           if k.startswith("language_model.")}
+            return super().sanitize(weights)
 
-    VL vision tower is intentionally ignored — we only need the text
-    backbone's MoE routers for pruning.
-    """
-    import mlx.core as mx
-    import shutil, tempfile
-
-    # Make a config-only shim directory pointing weights at the real model.
-    # This lets us hand mlx_lm a patched config.json while the .safetensors
-    # shards stay in the original location (via relative path resolution).
-    shim_dir = Path(tempfile.mkdtemp(prefix="kimi_shim_"))
-    with open(model_path / "config.json") as f:
-        cfg = json.load(f)
-    text_cfg = cfg.get("text_config", cfg)
-    text_cfg = dict(text_cfg)
-    text_cfg["model_type"] = "deepseek_v3"
-    with open(shim_dir / "config.json", "w") as f:
-        json.dump(text_cfg, f)
-    # Symlink shards + tokenizer into shim dir.
-    for p in model_path.iterdir():
-        if p.name == "config.json":
-            continue
-        try:
-            (shim_dir / p.name).symlink_to(p.resolve())
-        except FileExistsError:
-            pass
-
-    from mlx_lm.utils import load_model as _load_model, load_tokenizer
-    model, _ = _load_model(shim_dir, lazy=True, strict=False)
-    tokenizer = load_tokenizer(model_path)  # real path for tokenizer_config
-    return model, tokenizer, shim_dir
+    cfg = json.loads((model_path / "config.json").read_text())
+    text_cfg = dict(cfg.get("text_config", cfg), model_type="deepseek_v3")
+    model, _ = load_model(
+        model_path, model_config=text_cfg, lazy=True, strict=True,
+        get_model_classes=lambda config: (TextModel, ModelArgs),
+    )
+    return model, load_tokenizer(model_path), None
 
 
 def _iter_corpus(corpus_path: Path, tokenizer, seq_len: int,
@@ -142,14 +123,11 @@ def _hook_routers(model):
         "topk": None,
     }
 
-    _originals: list[tuple[object, callable]] = []
-
     for name, mod in model.named_modules():
         # Identify MoE layer wrappers. DeepseekV3 uses DeepseekV3MoE (name
         # ends in `.mlp`). Check by attribute pattern:
         if not (hasattr(mod, "gate") and hasattr(mod, "switch_mlp")):
             continue
-        # Only block where `gate` is a router Linear-like producing [*, E] logits
         gate = getattr(mod, "gate", None)
         if gate is None or not hasattr(gate, "weight"):
             continue
@@ -157,7 +135,7 @@ def _hook_routers(model):
         n_experts = gate.weight.shape[0]
         topk = getattr(mod, "num_experts_per_tok",
                        getattr(mod, "top_k",
-                               getattr(mod, "num_routed_experts", 8)))
+                               getattr(gate, "top_k", 8)))
 
         layer_stats = {
             "freq": mx.zeros((n_experts,), dtype=mx.float32),
@@ -172,16 +150,20 @@ def _hook_routers(model):
             stats["n_experts"] = int(n_experts)
             stats["topk"] = int(topk)
 
-        # Wrap the MoE module __call__ to capture router outputs.
-        orig = mod.__class__.__call__
-        def make_wrapped(orig_call, ls=layer_stats, k=topk):
-            def wrapped(self, x, *a, **kw):
-                # Router forward.
-                gates = self.gate(x.astype(mx.float32))
-                # DeepseekV3: sigmoid + e_score_correction_bias topk
-                if hasattr(self, "e_score_correction_bias"):
+        # Observe the actual gate call once, only on this layer. Patching the
+        # MoE class would feed every layer's selections to every histogram.
+        def make_wrapped(router, ls=layer_stats, top_k=topk,
+                         bias=getattr(mod, "e_score_correction_bias", None)):
+            def wrapped(*args, **kwargs):
+                gates = router(*args, **kwargs)
+                k = top_k
+                if isinstance(gates, tuple):
+                    # DeepSeek V3 already selected and weighted the experts.
+                    inds, sel = gates
+                    k = inds.shape[-1]
+                elif bias is not None:
                     scores_raw = mx.sigmoid(gates)
-                    scores = scores_raw + self.e_score_correction_bias
+                    scores = scores_raw + bias
                     inds = mx.argpartition(-scores, kth=k - 1, axis=-1)[..., :k]
                     sel = mx.take_along_axis(scores_raw, inds, axis=-1)
                     sel = sel / (mx.sum(sel, axis=-1, keepdims=True) + 1e-20)
@@ -193,14 +175,9 @@ def _hook_routers(model):
                 inds_flat = inds.reshape(-1, k)        # (T, k)
                 sel_flat = sel.reshape(-1, k)
                 T = inds_flat.shape[0]
-                # freq: count per-expert selections, / T (after).
-                one_hot = mx.zeros((T, ls["freq"].shape[0]), dtype=mx.float32)
-                # MLX doesn't have scatter_add directly; use matmul trick.
-                # (T, k) -> one-hot (T, E): for each slot put gate score.
-                # Simpler: accumulate via take+add. Here we use numpy interop.
                 import numpy as _np
                 idx_np = _np.asarray(inds_flat)
-                sel_np = _np.asarray(sel_flat)
+                sel_np = _np.asarray(sel_flat.astype(mx.float32))
                 E = ls["freq"].shape[0]
                 counts = _np.zeros((E,), dtype=_np.float32)
                 wmass = _np.zeros((E,), dtype=_np.float32)
@@ -220,14 +197,11 @@ def _hook_routers(model):
                 ls["weighted_freq"] = ls["weighted_freq"] + mx.array(wmass)
                 ls["coact"] = mx.array(coact)
                 ls["n_tokens"] += T
-                # Call through to original behavior.
-                return orig_call(self, x, *a, **kw)
+                return gates
             return wrapped
 
-        mod.__class__.__call__ = make_wrapped(orig)
-        _originals.append((mod.__class__, orig))
+        mod.gate = make_wrapped(gate)
 
-    stats["_restore"] = _originals
     return stats
 
 
@@ -271,7 +245,7 @@ def run(cfg: ProfileConfig):
     import mlx.core as mx
 
     print(f"[profile] loading model from {cfg.model_path}", flush=True)
-    model, tokenizer, shim_dir = _load_model_mlx(cfg.model_path)
+    model, tokenizer, _ = _load_model_mlx(cfg.model_path)
     print(f"[profile] installing router hooks", flush=True)
     stats = _hook_routers(model)
     print(f"[profile] MoE layers detected: {len(stats['layers'])}  "
