@@ -35,13 +35,11 @@ final class CLIArgsBuilderTests: XCTestCase {
                         "JANG_5K", "JANG_6K", "JANG_6M"]
         for prof in profiles {
             let args = CLIArgsBuilder.args(for: plan(profile: prof))
-            XCTAssertEqual(Array(args.prefix(2)), ["-m", "jang_tools"], "profile=\(prof) should route to jang_tools, got \(args.prefix(2))")
-            XCTAssertEqual(args[2], "convert", "profile=\(prof) should use `convert` subcommand")
+            XCTAssertEqual(Array(args.prefix(5)), ["-m", "jang_tools", "--progress=json", "--quiet-text", "convert"],
+                           "profile=\(prof) should pass global flags before convert")
             XCTAssertTrue(args.contains("-p"), "profile=\(prof) missing -p flag")
             XCTAssertEqual(args[args.firstIndex(of: "-p")! + 1], prof,
                            "profile=\(prof) flag value should match input")
-            XCTAssertTrue(args.contains("--progress=json"), "profile=\(prof) missing --progress=json")
-            XCTAssertTrue(args.contains("--quiet-text"), "profile=\(prof) missing --quiet-text")
         }
     }
 
@@ -69,15 +67,15 @@ final class CLIArgsBuilderTests: XCTestCase {
     }
 
     func test_methodFlagPropagatesToJANGOnly() {
-        for m in [QuantMethod.mse, .rtn, .mseAll] {
+        for (m, name) in [(QuantMethod.mse, "mse"), (.rtn, "rtn"), (.mseAll, "mse-all")] {
             let args = CLIArgsBuilder.args(for: plan(method: m))
             XCTAssertTrue(args.contains("-m"), "method=\(m) missing -m flag")
             let idxs = args.enumerated().compactMap { $0.element == "-m" ? $0.offset : nil }
             // There are TWO -m flags in the jang convert args: one for python's module invocation
-            // (`-m jang_tools`), one for the convert method (`-m mse|rtn|mseAll`). The second one
-            // should carry the method rawValue.
+            // (`-m jang_tools`), one for the convert method (`-m mse|rtn|mse-all`). The second one
+            // should carry the CLI spelling.
             XCTAssertEqual(idxs.count, 2, "expected two -m flags in jang args, got \(idxs.count)")
-            XCTAssertEqual(args[idxs[1] + 1], m.rawValue)
+            XCTAssertEqual(args[idxs[1] + 1], name)
         }
     }
 

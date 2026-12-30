@@ -10,8 +10,9 @@ enum CLIArgsBuilder {
         guard let src = plan.sourceURL?.path, let out = plan.outputURL?.path else { return [] }
         switch plan.family {
         case .jang:
-            var args = ["-m", "jang_tools", "convert", src, "-o", out, "-p", plan.profile,
-                        "-m", plan.method.rawValue, "--progress=json", "--quiet-text"]
+            let method = plan.method == .mseAll ? "mse-all" : plan.method.rawValue
+            var args = ["-m", "jang_tools", "--progress=json", "--quiet-text",
+                        "convert", src, "-o", out, "-p", plan.profile, "-m", method]
             if plan.hadamard { args.append("--hadamard") }
             // Advanced overrides — propagated only when explicitly set by the
             // user (Architecture → Advanced overrides). Omitted otherwise so
