@@ -7,6 +7,7 @@ End-to-end inference is tested separately via ralph_runner/audit.py.
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,8 @@ def test_inference_peak_rss_mb(tmp_path, monkeypatch, capsys, platform, rss, exp
                                       "--prompt", "hello", "--json"])
     cli.main()
     assert json.loads(capsys.readouterr().out)["peak_rss_mb"] == expected_mb
+
+import pytest
 
 
 def test_cli_rejects_missing_model(tmp_path):
@@ -392,3 +395,37 @@ def test_cli_help():
     assert "--image" in r.stdout
     assert "--video" in r.stdout
     assert "--json" in r.stdout
+
+
+@pytest.mark.parametrize("sidecar, config, expected", [
+    ({"version": 2, "weight_format": "mxtq", "mxtq_bits": {"routed_expert": 2}}, {}, "jangtq"),
+    ({"format": "jangtq"}, {}, "jangtq"),
+    (None, {"weight_format": "mxtq"}, "jangtq"),  # convert_mxtq marks config.json only
+    ({"format": "jang", "format_version": "2.0"}, {"mxtq_bits": 2}, "jang"),
+    ({"format": "jang", "weight_format": "affine"}, {}, "jang"),
+    (None, {}, "jang"),
+])
+def test_text_loader_follows_the_pack_format(tmp_path, monkeypatch, capsys, sidecar, config, expected):
+    """JANGTQ text packs need their own loader; its progress must stay off stdout."""
+    from jang_tools import inference
+
+    def loader(name):
+        def load(path):
+            print("loading")
+            return name, path
+        return load
+
+    # Stand-ins, so that the test needs no MLX.
+    for module, function, name in [
+        ("jang_tools.loader", "load_jang_model", "jang"),
+        ("jang_tools.load_jangtq", "load_jangtq_model", "jangtq"),
+    ]:
+        stub = types.ModuleType(module)
+        setattr(stub, function, loader(name))
+        monkeypatch.setitem(sys.modules, module, stub)
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    if sidecar is not None:
+        (tmp_path / "jang_config.json").write_text(json.dumps(sidecar))
+    assert inference._load_llm(tmp_path) == (expected, str(tmp_path))
+    if expected == "jangtq":
+        assert capsys.readouterr().out == ""
