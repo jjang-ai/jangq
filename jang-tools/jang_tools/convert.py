@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -2487,6 +2488,15 @@ def convert_model(
                 continue
             _safe_copy(extra_path, output_path / extra_file)
             extras_copied.append(extra_file)
+        elif extra_file == "generation_config.json":
+            # A previous model's generation config overrides config.json's EOS.
+            stale = output_path / extra_file
+            if stale.is_file():
+                with tempfile.NamedTemporaryFile(dir=output_path, prefix=extra_file + ".",
+                                                 suffix=".leftover", delete=False) as backup:
+                    saved = Path(backup.name)
+                stale.replace(saved)
+                print(f"  WARNING: moved stale {extra_file} to {saved.name}")
     if extras_copied:
         print(f"  Extra config files: {', '.join(extras_copied)}")
 
