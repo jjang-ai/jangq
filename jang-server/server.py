@@ -33,6 +33,7 @@ import threading
 import time
 import traceback
 import uuid
+from bisect import insort_right
 from collections import deque
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from dataclasses import dataclass, field, asdict
@@ -430,7 +431,9 @@ def _notify_sse(job: Job):
 def _enqueue_job(job: Job):
     """Add a job to the priority queue and wake the worker."""
     with _queue_lock:
-        _queue.append(job.id)
+        # Publish positions in worker order, preserving FIFO for equal priorities.
+        insort_right(_queue, job.id,
+                     key=lambda jid: (-_jobs[jid].priority, _jobs[jid].timing.created_at))
         _recompute_positions()
     _queue_event.set()
 
@@ -445,20 +448,8 @@ def _recompute_positions():
 
 
 def _dequeue_next() -> Optional[Job]:
-    """Pop the highest priority job from the queue.
-    Sorts by (priority DESC, created_at ASC) before popping."""
+    """Pop the highest priority job from the queue."""
     with _queue_lock:
-        if not _queue:
-            return None
-        # Re-sort by priority (higher first), then FIFO (earlier created first)
-        sorted_ids = sorted(
-            _queue,
-            key=lambda jid: (-(_jobs[jid].priority if jid in _jobs else 0),
-                              _jobs[jid].timing.created_at if jid in _jobs else 0),
-        )
-        _queue.clear()
-        _queue.extend(sorted_ids)
-
         # Skip cancelled jobs
         while _queue:
             jid = _queue[0]
@@ -1057,15 +1048,9 @@ def get_queue():
         if aj:
             active = _job_to_dict(aj)
 
-    # Queued jobs in order
+    # Read the order and the corresponding positions together.
     with _queue_lock:
-        queued_ids = list(_queue)
-    queued = []
-    for jid in queued_ids:
-        with _lock:
-            j = _jobs.get(jid)
-        if j:
-            queued.append(_job_to_dict(j))
+        queued = [_job_to_dict(_jobs[jid]) for jid in _queue]
 
     # Recently completed (last 5)
     with _lock:
@@ -1434,12 +1419,13 @@ def _run_job(job: Job):
         _fire_webhook(job)
 
     except Exception as e:
+        failed_phase = job.phase.value
         job.phase = JobPhase.FAILED
         # M193 (iter 130): redact. Tracebacks can include URLs with
         # tokens (huggingface_hub raises with the failing URL in its
         # message) and phase_detail/log lines are exposed via GET /jobs.
         job.error = redact_for_log(f"{e}\n{traceback.format_exc()}")
-        job.phase_detail = redact_for_log(f"Failed during {job.phase.value}: {e}")
+        job.phase_detail = redact_for_log(f"Failed during {failed_phase}: {e}")
         job.timing.total_elapsed_seconds = time.time() - job.timing.started_at
         job.log(f"FAILED: {redact_for_log(str(e))}")
         _save_job(job)
