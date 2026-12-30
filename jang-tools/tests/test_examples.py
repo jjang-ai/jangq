@@ -355,3 +355,17 @@ def test_cli_examples_names_corrupted_tokenizer_config(tmp_path):
     assert r.returncode != 0
     assert "tokenizer_config.json" in r.stderr, \
         f"M126: error must name tokenizer_config.json, got: {r.stderr}"
+
+
+@pytest.mark.parametrize("name", ["vision", 'vision "tiny"', r"vision\tiny", "vision 📷"])
+def test_vision_card_preserves_loader_path(vl_model_dir, name):
+    import ast
+    from jang_tools.modelcard import generate_card
+
+    pack = vl_model_dir.rename(vl_model_dir.with_name(name))
+    card, _ = generate_card(pack)
+    snippet = card.split("```python\n")[1].split("```")[0]
+    compile(snippet, "<vision example>", "exec")
+    call, = (node for node in ast.walk(ast.parse(snippet)) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "load_jangtq_vlm_model")
+    assert ast.literal_eval(call.args[0]) == str(pack.resolve())

@@ -1,9 +1,17 @@
-{% if is_vl or is_video_vl -%}
+{% if inspect_only -%}
+# Inspection only. Generation requires a runtime that supports this format.
+from jang_tools.format.v2_check import check_v2_bundle
+
+summary, problems = check_v2_bundle({{ model_path | python_str }})
+if problems:
+    raise ValueError(problems)
+print(summary)
+{% elif (is_vl or is_video_vl) and not unified -%}
 from jang_tools.load_jangtq_vlm import load_jangtq_vlm_model
 from mlx_vlm import generate
 from PIL import Image
 
-model, processor = load_jangtq_vlm_model("{{ model_path }}")
+model, processor = load_jangtq_vlm_model({{ model_path | python_str }})
 {% if is_vl -%}
 image = Image.open("your-image.jpg")
 prompt = "Describe this image."
@@ -15,10 +23,16 @@ response = generate(model, processor, image=image, prompt=prompt, max_tokens=200
 {% endif -%}
 print(response)
 {% else -%}
+{% if unified -%}
+from mlx_lm import load, generate
+
+model, tokenizer = load({{ model_path | python_str }})
+{% else -%}
 from jang_tools.loader import load_jang_model
 from mlx_lm import generate
 
-model, tokenizer = load_jang_model("{{ model_path }}")
+model, tokenizer = load_jang_model({{ model_path | python_str }})
+{% endif -%}
 {% if has_chat_template -%}
 messages = [
     {"role": "system", "content": "You are a helpful assistant."},
