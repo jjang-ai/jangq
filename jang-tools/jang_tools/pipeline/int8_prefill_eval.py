@@ -507,19 +507,23 @@ def audit_bundle_mac_int8(
         rel_l2_by_fmt.setdefault("mxfp4_i8", []).append(err)
 
     handles.clear()
-    tile_pct = (100.0 * n_tile_aligned / max(n_checked, 1)) if n_checked else 100.0
+    tile_pct = 100.0 * n_tile_aligned / n_checked if n_checked else 0.0
     all_l2 = [v for vals in rel_l2_by_fmt.values() for v in vals]
     worst_mod = max(high_crest, key=lambda d: d["crest_p95"]) if high_crest else None
     if high_crest:
         warnings.append(
             f"{len(high_crest)} affine module(s) exceed Mac INT8 NAX crest cap {max_crest}: worst={worst_mod['module']} (p95={worst_mod['crest_p95']})"
         )
-    if tile_pct < 100.0:
+    if not n_checked:
+        warnings.append("No supported quantized projections were sampled.")
+    elif n_tile_aligned < n_checked:
         warnings.append(f"Some sampled projections are not 32x32 NAX tile aligned ({tile_pct:.1f}%)")
 
     return {
         "bundle": str(bdir),
-        "nax_prefill_ready": bool(len(high_crest) == 0 and (max(all_l2, default=0.0) < 0.04)),
+        "nax_prefill_ready": (
+            n_checked > 0 and n_tile_aligned == n_checked and not high_crest and all(err < 0.04 for err in all_l2)
+        ),
         "modules_sampled": n_checked,
         "nax_tile_aligned_pct": round(tile_pct, 2),
         "max_crest_threshold": float(max_crest),
