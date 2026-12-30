@@ -73,6 +73,14 @@ class DSV4Config:
     window_size: int = 128
     routed_scaling_factor: float = 1.5
 
+    def rotary_frequencies(self, length: int, compress_ratio: int) -> torch.Tensor:
+        # Only compressed layers use the checkpoint's YaRN settings.
+        return precompute_freqs_cis(
+            self.rope_head_dim, length, self.original_seq_len if compress_ratio else 0,
+            self.compress_rope_theta if compress_ratio else self.rope_theta,
+            self.rope_factor, self.beta_fast, self.beta_slow,
+        )
+
     @classmethod
     def from_config_json(cls, config_dict: dict) -> "DSV4Config":
         """Parse HF config.json into our local config."""
