@@ -432,6 +432,16 @@ def _check_source_shards(model):
         sys.exit(f"Missing indexed source tensor: {min(missing)}")
 
 
+def _check_expert_groups(model):
+    """Experts are stacked into one tensor, so they all need the same shape."""
+    from pathlib import Path
+    from .inspect_source import _has_expert_groups
+
+    config = Path(model) / "config.json"
+    if config.is_file() and _has_expert_groups(json.loads(config.read_text(encoding="utf-8"))):
+        sys.exit("This model has separate expert groups, which jang convert doesn't support.")
+
+
 def cmd_convert(args):
     """Convert a HuggingFace model to JANG format."""
     from pathlib import Path
@@ -484,6 +494,7 @@ def cmd_convert(args):
 
     block_size = args.block_size if args.block_size > 0 else DEFAULT_BLOCK_SIZE
     _check_source_shards(args.model)
+    _check_expert_groups(args.model)
     result = convert_model(
         model_path=args.model,
         output_path=output,

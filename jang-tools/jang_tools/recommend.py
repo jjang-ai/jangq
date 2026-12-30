@@ -61,7 +61,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .inspect_source import _sniff_dtype, _is_moe, _JANGTQ_V1_WHITELIST
+from .inspect_source import _sniff_dtype, _expert_count, _has_expert_groups, _merge_expert_groups, _JANGTQ_V1_WHITELIST
 
 
 # ─────────────────────────── Architecture classification ────────────────────
@@ -121,6 +121,8 @@ _MODEL_TYPE_TO_FAMILY_CLASS: dict[str, str] = {
     "ernie5_5": "moe_standard",
     "ernie5_5_moe": "moe_standard",
     "ernie4_5_moe": "moe_standard",
+    "ernie4_5_moe_vl": "moe_standard",
+    "ernie4_5_vl_moe": "moe_standard",
     "laguna": "moe_standard",
     "step3p5": "moe_standard",
     "step3p7": "moe_standard",
@@ -203,44 +205,35 @@ def _classify_family(model_type: str, expert_count: int, is_vl: bool, is_video_v
     return "dense_llm"
 
 
-def _expert_count(cfg: dict) -> int:
-    for section in (cfg, cfg.get("text_config") or {}):
-        count = section.get("num_experts") or section.get("n_routed_experts") or section.get("num_local_experts")
-        if count:
-            return int(count)
-    return 0
+def _estimate_params(cfg: dict) -> int:
+    """Count all stored experts, before rounding the recommendation to billions."""
+    from .pipeline.families import _cfg_get
 
-
-def _estimate_params_billion(cfg: dict) -> float:
-    """Very rough parameter count in billions from config hyperparameters.
-
-    For MoE models, counts total expert parameters (not active). Users
-    typically care about on-disk size, which reflects total weights.
-    """
-    text_cfg = cfg.get("text_config", {}) or {}
-    hidden = int(cfg.get("hidden_size", 0) or text_cfg.get("hidden_size", 0) or 0)
-    layers = int(cfg.get("num_hidden_layers", 0) or text_cfg.get("num_hidden_layers", 0) or 0)
-    vocab = int(cfg.get("vocab_size", 0) or text_cfg.get("vocab_size", 0) or 0)
-    intermediate = int(cfg.get("intermediate_size", 0) or text_cfg.get("intermediate_size", 0) or 4 * hidden)
+    hidden = int(_cfg_get(cfg, "hidden_size", "n_embd", "d_model") or 0)
+    layers = int(_cfg_get(cfg, "num_hidden_layers", "n_layer", "num_layers") or 0)
+    vocab = int(_cfg_get(cfg, "vocab_size") or 0)
+    intermediate = int(_cfg_get(cfg, "intermediate_size", "n_inner") or 4 * hidden)
     num_experts = _expert_count(cfg)
-    # Experts are often much narrower than the dense MLP of the first layers
-    moe_intermediate = int(cfg.get("moe_intermediate_size", 0) or text_cfg.get("moe_intermediate_size", 0) or intermediate)
+    moe_intermediate = int(_cfg_get(cfg, "moe_intermediate_size", "expert_intermediate_size") or intermediate)
 
     if hidden == 0 or layers == 0:
-        return 0.0
+        return 0
 
     # Attention weights: 4 × hidden²
     attn = 4 * hidden * hidden
     # MLP weights: 3 × hidden × intermediate (gate + up + down), once per expert in a MoE layer
     dense_mlp = 3 * hidden * intermediate
     if num_experts > 1:
-        dense_layers = min(int(cfg.get("first_k_dense_replace", 0) or text_cfg.get("first_k_dense_replace", 0) or 0), layers)
+        dense_layers = min(int(_cfg_get(cfg, "first_k_dense_replace", "first_k_dense_layers") or 0), layers)
         mlp = 3 * hidden * moe_intermediate * num_experts * (layers - dense_layers) + dense_mlp * dense_layers
     else:
         mlp = dense_mlp * layers
 
-    total = attn * layers + mlp + 2 * hidden * vocab
-    return round(total / 1e9, 2)
+    return attn * layers + mlp + 2 * hidden * vocab
+
+
+def _estimate_params_billion(cfg: dict) -> float:
+    return round(_estimate_params(cfg) / 1e9, 2)
 
 
 # ─────────────────────────── Recommendation tables ──────────────────────────
@@ -459,6 +452,8 @@ def detect(model_path: Path) -> dict[str, Any]:
             f"{type(cfg).__name__}, expected a JSON object"
         )
     model_type = cfg.get("model_type") or (cfg.get("text_config", {}) or {}).get("model_type", "unknown")
+    has_expert_groups = _has_expert_groups(cfg)
+    _merge_expert_groups(cfg)
     expert_count = _expert_count(cfg)
     is_vl = (model_path / "preprocessor_config.json").exists()
     is_video_vl = (model_path / "video_preprocessor_config.json").exists()
@@ -474,7 +469,7 @@ def detect(model_path: Path) -> dict[str, Any]:
     try:
         from .pipeline.families import detect_family
 
-        pipeline_family = detect_family(model_path).family
+        pipeline_family = detect_family(cfg).family
     except (OSError, ValueError, KeyError, ImportError):
         pipeline_family = None
 
@@ -484,7 +479,8 @@ def detect(model_path: Path) -> dict[str, Any]:
         "pipeline_family": pipeline_family,
         "param_count_billions": param_b,
         "expert_count": expert_count,
-        "is_moe": _is_moe(cfg) or expert_count > 1,
+        "has_expert_groups": has_expert_groups,
+        "is_moe": expert_count > 1,
         "is_vl": is_vl,
         "is_video_vl": is_video_vl,
         "source_dtype": source_dtype,
@@ -510,6 +506,8 @@ def recommend(model_path: Path) -> dict[str, Any]:
     force_dtype, dtype_reason = _recommend_dtype(model_type, source_dtype, expert_count)
 
     warnings: list[str] = []
+    if detected["has_expert_groups"]:
+        warnings.append("This model has separate expert groups. `jang convert` doesn't support that yet.")
     if expert_count >= 512:
         warnings.append(f"{expert_count} experts detected — bfloat16 is required to avoid float16 overflow.")
     if expert_count >= 512:

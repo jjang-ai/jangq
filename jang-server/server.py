@@ -948,7 +948,7 @@ def create_job(req: JobRequest, request: Request):
     from huggingface_hub import HfApi
     api = HfApi()
     try:
-        model_info = api.model_info(req.model_id)
+        model_info = api.model_info(req.model_id, files_metadata=True)
     except Exception as e:
         # M194 (iter 131): redact. HF client exceptions sometimes
         # embed the failing URL (with token in query string) in the
@@ -1225,7 +1225,7 @@ def estimate_size(req: EstimateRequest, request: Request):
 
     api = HfApi()
     try:
-        info = api.model_info(req.model_id)
+        info = api.model_info(req.model_id, files_metadata=True)
     except Exception as e:
         # M194 (iter 131): redact HF exception in response body.
         raise HTTPException(404, redact_for_log(f"Model not found: {e}"))
@@ -1235,7 +1235,7 @@ def estimate_size(req: EstimateRequest, request: Request):
     try:
         from huggingface_hub import hf_hub_download
         config_path = hf_hub_download(req.model_id, "config.json")
-        config = json.loads(Path(config_path).read_text())
+        config = _read_estimate_config(config_path)
     except Exception as _e:
         # M177 (iter 111): log HF config fetch failures per iter-106 pattern.
         # Common causes: HF unreachable, model gated/private without token,
@@ -1287,7 +1287,7 @@ def recommend_profile(model_id: str):
     config = {}
     try:
         config_path = hf_hub_download(model_id, "config.json")
-        config = json.loads(Path(config_path).read_text())
+        config = _read_estimate_config(config_path)
     except Exception as _e:
         # M177 (iter 111): second HF config-fetch site — same rationale as
         # the estimate-endpoint fetch above. Fall through with config={}
@@ -1579,7 +1579,6 @@ def _phase_detect(job: Job):
 def _phase_quantize(job: Job):
     """Run the full JANG convert pipeline with progress hooks."""
     from jang_tools.convert import convert_model
-    from jang_tools.allocate import JANG_PROFILES, is_k_quant, k_quant_target
 
     job.phase = JobPhase.QUANTIZING
     job.progress_pct = 0.0
@@ -1589,16 +1588,7 @@ def _phase_quantize(job: Job):
     profile = job.profile
     job.quantization.profile = profile
 
-    # Derive target_bits
-    if is_k_quant(profile):
-        target_bits = k_quant_target(profile)
-    else:
-        for ch in profile.replace("JANG_", ""):
-            if ch.isdigit():
-                target_bits = float(ch)
-                break
-        else:
-            target_bits = 4.0
+    target_bits = _profile_to_bits(profile)
     job.quantization.target_bits = target_bits
 
     # Build output name
@@ -2051,45 +2041,30 @@ def _fmt_duration(seconds: float) -> str:
 
 
 def _profile_to_bits(profile: str) -> float:
-    """Extract target bits from profile name."""
-    from jang_tools.allocate import is_k_quant, k_quant_target
-    if is_k_quant(profile):
-        return k_quant_target(profile)
-    for ch in profile.replace("JANG_", ""):
-        if ch.isdigit():
-            return float(ch)
-    return 4.0
+    """Use the nominal width advertised by /profiles, including 2-bit JANG_1L."""
+    return float(PROFILE_DESCRIPTIONS[profile]["bits"])
+
+
+def _read_estimate_config(path: str) -> dict:
+    from jang_tools.inspect_source import _merge_expert_groups
+
+    config = json.loads(Path(path).read_text())
+    _merge_expert_groups(config)
+    return config
 
 
 def _extract_param_count(config: dict, model_info=None) -> int:
-    """Try to extract parameter count from model config or HF metadata."""
-    # Direct field
+    """Use a known count before estimating from layer dimensions."""
     for key in ("num_parameters", "n_params"):
-        if key in config:
+        if config.get(key):
             return int(config[key])
 
-    # Calculate from dimensions
-    hidden = config.get("hidden_size", config.get("text_config", {}).get("hidden_size", 0))
-    n_layers = config.get("num_hidden_layers", config.get("text_config", {}).get("num_hidden_layers", 0))
-    vocab = config.get("vocab_size", config.get("text_config", {}).get("vocab_size", 0))
-    intermediate = config.get("intermediate_size", config.get("text_config", {}).get("intermediate_size", 0))
+    tensors = getattr(model_info, "safetensors", None)
+    if tensors and tensors.total:
+        return tensors.total
 
-    if hidden and n_layers and vocab:
-        # Rough estimate: embedding + n_layers * (4*h^2 + 2*h*inter) + lm_head
-        attn_params = 4 * hidden * hidden  # Q, K, V, O
-        ffn_params = 2 * hidden * (intermediate or 4 * hidden)  # gate+up, down
-        n_experts = config.get("num_local_experts", config.get("text_config", {}).get("num_local_experts", 1))
-        layer_params = attn_params + ffn_params * max(n_experts, 1)
-        total = vocab * hidden + n_layers * layer_params + vocab * hidden
-        return total
-
-    # From model_info safetensors metadata
-    if model_info and hasattr(model_info, "safetensors"):
-        st = model_info.safetensors
-        if st and hasattr(st, "total"):
-            return st.total
-
-    return 0
+    from jang_tools.recommend import _estimate_params
+    return _estimate_params(config)
 
 
 def _params_to_str(n: int) -> str:
@@ -2104,13 +2079,16 @@ def _params_to_str(n: int) -> str:
 
 def _detect_arch_from_config(config: dict) -> dict:
     """Lightweight architecture detection from config.json (no download needed)."""
+    from jang_tools.inspect_source import _expert_count
+    from jang_tools.pipeline.families import _cfg_get
+
     model_type = config.get("model_type", config.get("text_config", {}).get("model_type", "unknown"))
     arch_list = config.get("architectures", [])
 
     has_vision = bool(config.get("vision_config")) or any("Conditional" in a for a in arch_list)
-    has_moe = config.get("num_local_experts", config.get("text_config", {}).get("num_local_experts", 0)) > 1
-    num_experts = config.get("num_local_experts", config.get("text_config", {}).get("num_local_experts", 0))
-    experts_per_tok = config.get("num_experts_per_tok", config.get("text_config", {}).get("num_experts_per_tok", 0))
+    num_experts = _expert_count(config)
+    has_moe = num_experts > 1
+    experts_per_tok = _cfg_get(config, "num_experts_per_tok", "top_k_experts", default=0)
     has_mla = bool(config.get("kv_lora_rank", config.get("text_config", {}).get("kv_lora_rank", 0)))
     has_ssm = model_type in ("jamba", "zamba", "zamba2", "mamba", "mamba2") or bool(config.get("attn_type_list"))
 

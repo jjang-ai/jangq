@@ -369,3 +369,68 @@ def test_detect_uses_expert_count_inside_text_config(tmp_path, key):
     info = detect(_make_model_dir(tmp_path, {"text_config": cfg}))
     assert info["param_count_billions"] == _estimate_params_billion(cfg)
     assert info["expert_count"] == 256 and info["is_moe"]
+
+
+@pytest.mark.parametrize("key", [
+    "num_experts", "n_routed_experts", "num_local_experts",
+    "num_routed_experts", "moe_num_experts",
+])
+@pytest.mark.parametrize("nested", [False, True])
+def test_expert_counts_agree_on_inspection_and_size(tmp_path, key, nested, capsys):
+    from types import SimpleNamespace
+    from jang_tools.inspect_source import cmd_inspect_source
+    from jang_tools.estimate_model import predict
+
+    text = {key: 8, "hidden_size": 128, "num_hidden_layers": 3, "vocab_size": 256,
+            "intermediate_size": 512, "moe_intermediate_size": 128,
+            "first_k_dense_replace": 1, "num_experts_per_tok": 2}
+    cfg = {"text_config": text} if nested else text
+    path = _make_model_dir(tmp_path, cfg)
+    cmd_inspect_source(SimpleNamespace(model=path, json=True))
+    info = json.loads(capsys.readouterr().out)
+    rec = detect(path)
+    assert info["num_experts"] == rec["expert_count"] == 8
+    assert info["is_moe"] and rec["is_moe"]
+    assert info["num_hidden_layers"] == 3 and info["hidden_size"] == 128
+    # One dense and two routed layers. Count all eight experts, not the two active.
+    total = 3 * 4 * 128**2 + 3 * 128 * (512 + 2 * 8 * 128) + 2 * 128 * 256
+    assert predict(path, "JANG_4K")["source_bytes"] == 2 * total
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("counts, width", [([64, 64], 1024), ([64, 8], 1422)])
+def test_expert_groups_listed_separately(tmp_path, nested, counts, width, capsys):
+    from types import SimpleNamespace
+    from jang_tools.inspect_source import cmd_inspect_source
+    from jang_tools.estimate_model import predict
+
+    # Expert widths as in ERNIE 4.5 VL: text and vision experts in two groups.
+    groups = {"moe_num_experts": counts, "moe_intermediate_size": [1536, 512]}
+    merged = {"moe_num_experts": sum(counts), "moe_intermediate_size": width}
+    results = []
+    for name, sizes in (("groups", groups), ("merged", merged)):
+        cfg = {"model_type": "ernie4_5_moe_vl", "hidden_size": 2560, "num_hidden_layers": 28,
+               "vocab_size": 103424, "intermediate_size": 12288, **sizes}
+        path = _make_model_dir(tmp_path, {"text_config": cfg} if nested else cfg, name)
+        cmd_inspect_source(SimpleNamespace(model=path, json=True))
+        info = json.loads(capsys.readouterr().out)
+        found = detect(path)
+        assert info["num_experts"] == found["expert_count"] == sum(counts)
+        assert found["family_class"] == "moe_standard" and found["pipeline_family"]
+        assert found.pop("has_expert_groups") == (name == "groups")
+        del found["name_or_path"]
+        results.append((info, found, predict(path, "JANG_4K")["source_bytes"]))
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_expert_groups_are_refused_by_convert(tmp_path, nested):
+    cfg = {"model_type": "ernie4_5_moe_vl", "hidden_size": 128, "num_hidden_layers": 1,
+           "moe_num_experts": [1, 1], "moe_intermediate_size": [192, 64]}
+    path = _make_model_dir(tmp_path, {"text_config": cfg} if nested else cfg)
+    assert any("jang convert" in w for w in recommend(path)["warnings"])
+    out = tmp_path / "out"
+    run = subprocess.run([sys.executable, "-m", "jang_tools", "convert", str(path), "--profile", "JANG_4M",
+                          "--output", str(out)], capture_output=True, text=True)
+    assert run.returncode and "separate expert groups" in run.stderr and "Traceback" not in run.stderr
+    assert not out.exists()
