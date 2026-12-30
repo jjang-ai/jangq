@@ -2587,6 +2587,10 @@ def convert_model_janght(
             config=src_cfg,
         )
         drafter_quant_bytes += int(dspark_report["bytes"])
+        # An index left by an earlier split draft would make the packer load that draft instead.
+        ddir = odir / "dspark"
+        if not ddir.is_symlink() and not ddir.samefile(mdir):
+            (ddir / "model.safetensors.index.json").unlink(missing_ok=True)
 
     shard_handles.clear()
     if dev.type == "mps":
