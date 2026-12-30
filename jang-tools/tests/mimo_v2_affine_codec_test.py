@@ -43,3 +43,21 @@ def test_cpu_minmax_affine_pack_dequantizes_with_mlx(bits):
     assert qweight.dtype == torch.uint32
     assert scales.shape == (2, 1)
     assert biases.shape == (2, 1)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 8])
+def test_constant_groups_round_trip_exactly(bits):
+    from jang_tools.mimo_v2.affine_codec import quantize_minmax_affine
+
+    weight = torch.tensor([[0.0, 1.0, -1.0]]).repeat_interleave(32, dim=1)
+    qweight, scales, biases = quantize_minmax_affine(weight, bits=bits, group_size=32)
+    actual = mlx.dequantize(
+        mlx.array(qweight.numpy()),
+        mlx.array(scales.float().numpy()),
+        mlx.array(biases.float().numpy()),
+        group_size=32,
+        bits=bits,
+        mode="affine",
+        dtype=mlx.float32,
+    )
+    np.testing.assert_array_equal(np.array(actual), weight.numpy())
