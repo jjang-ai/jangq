@@ -35,7 +35,8 @@ def test_retry_only_publishes_current_shards(tmp_path, capsys):
     np.testing.assert_array_equal(load_file(paths[1])["tail.weight"], tail)
 
 
-def test_retry_loads_every_model_weight(tmp_path):
+@pytest.mark.parametrize("completed", [0, 1])
+def test_retry_loads_every_model_weight(tmp_path, monkeypatch, completed):
     pytest.importorskip("mlx.core")
     nn = pytest.importorskip("mlx.nn")
     pytest.importorskip("mlx_lm")
@@ -43,6 +44,7 @@ def test_retry_loads_every_model_weight(tmp_path):
     from mlx_lm.models.llama import Model, ModelArgs
     from tokenizers import Tokenizer, models
 
+    from jang_tools.format import writer
     from jang_tools.loader import load_jang_model
 
     cfg = dict(model_type="llama", hidden_size=64, num_hidden_layers=1,
@@ -51,11 +53,27 @@ def test_retry_loads_every_model_weight(tmp_path):
     model = Model(ModelArgs(**cfg))
     nn.quantize(model, group_size=64, bits=4)
     tensors = {k: np.array(v) for k, v in tree_flatten(model.parameters())}
+    Tokenizer(models.WordLevel({"<unk>": 0}, unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "PreTrainedTokenizerFast"}))
+
+    # Interrupt a real multi-shard write before the first or second shard.
+    save_shard = writer._save_jang_v2_shard
+
+    def interrupt(data, path):
+        if len(list(tmp_path.glob("model-*.safetensors"))) == completed:
+            raise KeyboardInterrupt
+        save_shard(data, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "_save_jang_v2_shard", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            write_jang_v2_model(tmp_path, tensors, cfg, {}, max_shard_bytes=4096)
+    with pytest.raises(FileNotFoundError, match="No JANG config"):
+        load_jang_model(tmp_path)
+
     stray = tmp_path / "model-00002-of-NNNNN.safetensors"
     stray.write_bytes(b"partial")
     write_jang_v2_model(tmp_path, tensors, cfg, {})
-    Tokenizer(models.WordLevel({"<unk>": 0}, unk_token="<unk>")).save(str(tmp_path / "tokenizer.json"))
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "PreTrainedTokenizerFast"}))
     loaded, _ = load_jang_model(tmp_path)
     actual = dict(tree_flatten(loaded.parameters()))
     assert actual.keys() == tensors.keys()

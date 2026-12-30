@@ -59,6 +59,29 @@ def test_cleanup_removes_v2_shards_from_different_count(tmp_path):
         assert not (out / f"model-{i:05d}-of-00004.safetensors").exists()
 
 
+def test_interrupted_repack_hides_old_config(tmp_path, monkeypatch):
+    import numpy as np
+    import pytest
+
+    from jang_tools.format.writer import write_jang_v2_model
+
+    write_jang_v2_model(tmp_path, {"model.norm.weight": np.ones(64, dtype=np.float16)}, {}, {})
+    assert (tmp_path / "jang_config.json").is_file()
+    unlink = Path.unlink
+
+    def interrupt(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if path == tmp_path / "model.safetensors.index.json":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _remove_stale_jang_artifacts(tmp_path)
+    # With the old config but no index the loader can silently keep initial weights.
+    assert not (tmp_path / "jang_config.json").exists()
+
+
 def test_cleanup_removes_imatrix_and_jang_config(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
