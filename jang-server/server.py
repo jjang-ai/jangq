@@ -464,14 +464,19 @@ def _dequeue_next() -> Optional[Job]:
         return job
 
 
-def _remove_from_queue(job_id: str):
-    """Remove a job from the queue (e.g. on cancel)."""
+def _request_cancel(job: Job) -> bool:
+    """Return True if we removed the job before the worker claimed it."""
     with _queue_lock:
+        job._cancel_event.set()
         try:
-            _queue.remove(job_id)
+            _queue.remove(job.id)
         except ValueError:
-            pass
+            return False  # The worker will handle cancellation.
+        job.queue_position = 0
+        job.phase = JobPhase.CANCELLED
+        job.phase_detail = "Cancelled while queued"
         _recompute_positions()
+        return True
 
 
 def _queue_worker():
@@ -1073,9 +1078,12 @@ def cancel_job(job_id: str):
     if job.phase in (JobPhase.COMPLETED, JobPhase.FAILED, JobPhase.CANCELLED):
         raise HTTPException(400, f"Job already in terminal state: {job.phase.value}")
 
-    job._cancel_event.set()
-    _remove_from_queue(job_id)
+    removed = _request_cancel(job)
     job.log("Cancellation requested")
+    if removed:
+        _save_job(job)
+        _notify_sse(job)
+        _fire_webhook(job)
     return {"message": f"Cancellation requested for job {job_id}"}
 
 
