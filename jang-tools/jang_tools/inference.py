@@ -16,14 +16,12 @@ def _is_vl(model_dir: Path) -> bool:
 
 
 def _resolve_resource_mb() -> float:
-    """Return current process RSS in MB (best-effort)."""
+    """Return peak process RSS in MB (best-effort)."""
     try:
         import resource
-        # On macOS, ru_maxrss is in bytes; on Linux, KB. Detect by value.
-        r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        if r > 1e9:   # bytes (macOS)
-            return r / 1_000_000
-        return r / 1000   # KB (Linux)
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # getrusage reports bytes on macOS and KiB on Linux.
+        return rss / 1_000_000 if sys.platform == "darwin" else rss * 1024 / 1_000_000
     except Exception:
         return 0.0
 
