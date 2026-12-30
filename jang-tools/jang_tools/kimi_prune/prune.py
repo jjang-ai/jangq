@@ -4,7 +4,7 @@ Pure prune (no absorb-merge — REAP paper shows merging hurts generative
 tasks via functional subspace collapse).
 
 Per source shard, walk tensors:
-  - For routed expert tensors (.mlp.experts.E.{gate,up,down}_proj.{weight_packed,
+  - For routed expert tensors (.mlp.experts.E.{gate,up,down}_proj.{weight,weight_packed,
     weight_scale,weight_shape}):
     * drop if E ∈ plan.drop[L]
     * renumber to 0..n_keep-1 if E ∈ plan.keep[L]
@@ -46,7 +46,7 @@ EXPERT_RE = re.compile(
     r"\.mlp\.experts\."
     r"(?P<expert>\d+)"
     r"\.(?P<proj>gate_proj|up_proj|down_proj)"
-    r"\.(?P<kind>weight_packed|weight_scale|weight_shape)$"
+    r"\.(?P<kind>weight|weight_packed|weight_scale|weight_shape)$"
 )
 ROUTER_WEIGHT_RE = re.compile(
     r"^(?P<prefix>language_model\.model\.layers\.)"

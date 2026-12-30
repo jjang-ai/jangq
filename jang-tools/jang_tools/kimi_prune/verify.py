@@ -61,7 +61,7 @@ def level1_structural(model_dir: Path, expected_n_keep: int | None = None) -> di
     total_bytes = sum(p.stat().st_size for p in shards)
 
     expert_re = re.compile(
-        r"^language_model\.model\.layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.(weight_packed|weight_scale|weight_shape)$"
+        r"^language_model\.model\.layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate_proj|up_proj|down_proj)\.(weight|weight_packed|weight_scale|weight_shape)$"
     )
     router_re = re.compile(
         r"^language_model\.model\.layers\.(\d+)\.mlp\.gate\.(weight|e_score_correction_bias)$"
