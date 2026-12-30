@@ -226,7 +226,9 @@ Cancel a queued or running job.
 
 ### POST /jobs/{job_id}/retry
 
-Retry a failed or cancelled job. Creates a new job with the same parameters.
+Retry a failed or cancelled job with the same parameters. The duplicate check and per-user limit are the same as for `POST /jobs`.
+
+If the model and profile are already queued, running or completed, the response includes `duplicate: true`. Both `existing_job` and `new_job` refer to that job. No new job is queued.
 
 **Response:**
 
@@ -237,7 +239,7 @@ Retry a failed or cancelled job. Creates a new job with the same parameters.
 }
 ```
 
-**Error codes:** `400` (not in failed/cancelled state), `404` (not found)
+**Error codes:** `400` (not in failed/cancelled state), `404` (not found), `429` (user limit)
 
 ---
 
